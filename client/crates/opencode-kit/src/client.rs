@@ -43,11 +43,6 @@ mod preview;
 #[cfg(not(target_arch = "wasm32"))]
 pub use preview::{PreviewAbort, PreviewHttpHead};
 pub mod rewrite;
-mod sse;
-#[cfg(not(target_arch = "wasm32"))]
-mod sse_reactor;
-#[cfg(not(target_arch = "wasm32"))]
-mod streams;
 mod transcription;
 mod upload;
 mod voice;
@@ -68,7 +63,9 @@ pub use p2p::{ClientWebSocket, connect_websocket};
 pub use p2p::{P2pServerConfig, ServerTransport, parse_p2p_url};
 pub use plugins::{PluginEndpoint, is_plugin_endpoint_unsupported};
 #[cfg(not(target_arch = "wasm32"))]
-pub use streams::verify as verify_streams;
+pub fn verify_streams() {
+    crate::tavcode::Link::probe_all();
+}
 
 /// In a browser the page's own connection is the stream: nothing to verify.
 #[cfg(target_arch = "wasm32")]
@@ -82,24 +79,25 @@ pub use voice::{
     VoiceModelInfo, VoiceModels, VoiceSessionRequest, VoiceTransport, VoiceTransportInput,
     VoiceTransportType, parse_voice_models, parse_voice_transport, voice_video_frame_event,
 };
-pub use wire::{DeltaKind, EventLocation, FlagsOutcome, Incoming, PartLifecycleKind, PreparedToolEvent, Request, StreamDelta, StreamPartLifecycle, StreamStep, StreamUsageUpdated, Ticket, TicketKind, ToolEventKind, Write};
+pub use wire::{DeltaKind, EventLocation, FlagsOutcome, Incoming, MessagePageRequest, PartLifecycleKind, PreparedToolEvent, Request, SessionQuery, StreamDelta, StreamPartLifecycle, StreamStep, StreamUsageUpdated, Ticket, TicketKind, ToolEventKind, Write};
 pub use worker::{SESSION_INDEX_LIMIT, SESSION_INDEX_PATH, connect, connect_with_idle};
 #[cfg(target_arch = "wasm32")]
 #[doc(hidden)] pub use worker::{install_rewind_write_hook, install_session_menu_write_hook};
 
-pub const DEFAULT_SERVER: &str = "http://127.0.0.1:4096";
+pub const DEFAULT_SERVER: &str = "http://127.0.0.1:4380";
 
-/// The server to use when no `--server` was passed: `OPENCODE_SERVER_URL` when set (a Mac that
-/// reaches another Mac's server through a tunnel sets it with `launchctl setenv`, so opening the
-/// app from Spotlight or a launcher still finds it), else [`DEFAULT_SERVER`].
+/// The server to use when no `--server` was passed: resolved from `TAVCODE_DAEMON_URL`,
+/// `TAVCODE_DAEMON_HOST`, and `TAVCODE_DAEMON_PORT` via [`DaemonConfig::from_env`], else
+/// [`DEFAULT_SERVER`].
 pub fn default_server() -> String {
-    // Public standalone client API; opencode-kit has no app config.rs layer.
-    #[allow(clippy::disallowed_methods)]
-    server_or_default(std::env::var("OPENCODE_SERVER_URL").ok())
-}
-
-fn server_or_default(env: Option<String>) -> String {
-    env.map(|v| v.trim().to_owned()).filter(|v| !v.is_empty()).unwrap_or_else(|| DEFAULT_SERVER.to_owned())
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        tavcode_client_core::connection::DaemonConfig::from_env().base_url
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        DEFAULT_SERVER.to_owned()
+    }
 }
 
 /// Sent as `X-OpenCode-Capabilities` on message and inbox reads by a [`Server`] built with
@@ -322,18 +320,29 @@ pub(crate) fn base64_into(input: &[u8], out: &mut Vec<u8>) {
 }
 
 impl Server {
-    /// Interrupt only sleeping stream retries; healthy streams stay connected.
-    pub fn wake_reconnects() { worker::wake_reconnects(); }
+    /// Probes every live daemon WebSocket immediately so sleeping reconnects wake up.
+    pub fn wake_reconnects() {
+        #[cfg(not(target_arch = "wasm32"))]
+        crate::tavcode::Link::probe_all();
+        #[cfg(target_arch = "wasm32")]
+        worker::wake_reconnects();
+    }
+
     pub fn new(base: &str) -> Server {
-        let clean = base.trim_end_matches('/').to_owned();
-        // Public standalone client API; opencode-kit has no app config.rs layer.
-        #[allow(clippy::disallowed_methods)]
-        let password = std::env::var("OPENCODE_SERVER_PASSWORD")
-            .ok()
-            .or_else(|| crate::local_service::password_for_base(&clean));
-        let auth = password
+        let clean = base.trim().trim_end_matches('/').to_owned();
+        #[cfg(not(target_arch = "wasm32"))]
+        let auth = if tavcode_client_core::connection::is_verified_loopback_http_url(&clean) {
+            None
+        } else {
+            tavcode_client_core::connection::DaemonConfig::from_env()
+                .auth_token
+                .filter(|t| !t.trim().is_empty())
+                .map(|t| format!("Bearer {}", t.trim()))
+        };
+        #[cfg(target_arch = "wasm32")]
+        let auth = crate::local_service::password_for_base(&clean)
             .filter(|p| !p.is_empty())
-            .map(|p| format!("Basic {}", base64(format!("opencode:{p}").as_bytes())));
+            .map(|p| format!("Bearer {p}"));
         Server { agent: std::sync::Arc::new(std::sync::OnceLock::new()), transport: std::sync::Arc::default(), base: clean, auth, media_refs: false, remote_files: false, scope: None, p2p: None }
     }
 
@@ -373,12 +382,11 @@ impl Server {
         self.scope.as_deref().unwrap_or(crate::servers::ServerKey::SIDECAR)
     }
 
-    /// Uses HTTP Basic credentials (`username`, defaulting to `"opencode"` when absent or empty,
-    /// and `password`) in place of any credentials `new` found.
-    pub fn with_basic_auth(mut self, username: Option<&str>, password: &str) -> Server {
+    /// Uses `Bearer <token>` credentials in place of any credentials `new` found.
+    pub fn with_basic_auth(mut self, _username: Option<&str>, password: &str) -> Server {
         if self.p2p.is_some() { return self; }
-        let user = username.map(str::trim).filter(|u| !u.is_empty()).unwrap_or("opencode");
-        let next = (!password.is_empty()).then(|| format!("Basic {}", base64(format!("{user}:{password}").as_bytes())));
+        let token = password.trim().strip_prefix("Bearer ").unwrap_or(password.trim()).trim();
+        let next = (!token.is_empty()).then(|| format!("Bearer {token}"));
         if self.auth != next {
             self.auth = next;
             self.agent = std::sync::Arc::new(std::sync::OnceLock::new());
@@ -387,9 +395,16 @@ impl Server {
         self
     }
 
-    /// Uses `password` (a token from a connect link, say) in place of the one `new` found.
+    /// Uses `password` (a daemon bearer token) in place of the one `new` found.
     pub fn with_password(self, password: &str) -> Server {
         self.with_basic_auth(None, password)
+    }
+
+    /// The raw bearer token without its `Bearer ` prefix, if any.
+    pub fn bearer_token(&self) -> Option<&str> {
+        let raw = self.auth.as_deref()?.trim();
+        let token = raw.strip_prefix("Bearer ").unwrap_or(raw).trim();
+        (!token.is_empty()).then_some(token)
     }
 
     /// The `Authorization` header value this connection sends, if any.
@@ -484,10 +499,16 @@ impl Server {
         #[cfg(target_arch = "wasm32")] { self.get_json_boxed(path, capabilities, timeout).await }
     }
 
-    /// The bytes behind a `media:<hash>` ref (`GET /api/experimental/media/:hash`). They never
-    /// change, so callers cache them by hash; a 404 means nothing references them anymore.
+    /// The bytes behind a `media:<hash>` ref, read from the tavcode daemon's message attachment endpoint.
     pub async fn media(&self, hash: &str) -> Result<Vec<u8>, WireError> {
-        self.get_bytes(&format!("/api/experimental/media/{hash}")).await
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            crate::tavcode::Link::for_server(self).media(hash).await
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.get_bytes(&format!("/api/experimental/media/{hash}")).await
+        }
     }
 
     /// Raw bytes from `path` (such as `/api/fs/read/<path>?location[directory]=…`).
@@ -535,61 +556,59 @@ impl Server {
         #[cfg(target_arch = "wasm32")] { self.write_raw_boxed(method, path, body, timeout).await }
     }
 
-    /// `POST /session/:id/prompt`. Tests point this at a local mock, never the live server.
+    /// Sends plain text `text` to `session` through the tavcode daemon.
     pub async fn send_prompt(&self, session: &str, text: &str) -> Result<(), WireError> {
-        self.write("POST", &format!("/api/session/{session}/prompt"), Some(serde_json::json!({ "text": text }))).await.map(|_| ())
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            crate::tavcode::Link::for_server(self).send_text(session, text, None, None).await
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.write("POST", &format!("/api/session/{session}/prompt"), Some(serde_json::json!({ "text": text }))).await.map(|_| ())
+        }
     }
 
-    /// `POST /session/:id/prompt` with an id and files; returns the id the server gave the
-    /// message (`data.id`), which is `prompt.id` when that was set.
+    /// Sends `prompt` to `session`, uploading inline attachments and carrying account/model/
+    /// thinking/runtime mode inside the single `SendMessageInput`.
     pub async fn send(&self, session: &str, prompt: &Prompt) -> Result<Option<String>, WireError> {
         let request = self.prepare(session, prompt).await;
         self.send_prepared(session, prompt, request).await
     }
 
-    /// What [`Server::send`] posts, made before anything is sent: a command's body, or the
-    /// prompt's with the files its comments mention (reads only, no change on the server).
-    pub async fn prepare(&self, session: &str, prompt: &Prompt) -> Prepared {
+    /// Prepares a prompt for sending (no extra server reads needed for tavcode).
+    pub async fn prepare(&self, _session: &str, prompt: &Prompt) -> Prepared {
         rune_core::marks::mark("net.prompt");
         let request = match prompt.command {
-            Some(_) => Prepared::Command(prompt.command_body().to_string().into_bytes()),
-            None => Prepared::Prompt(self.with_mentions(None, session, prompt).await.body_bytes()),
+            Some(_) => Prepared::Command(Vec::new()),
+            None => Prepared::Prompt(Vec::new()),
         };
         rune_core::marks::mark("net.body");
         request
     }
 
-    /// Sends what [`Server::prepare`] made: the agent and model switches, then the prompt.
+    /// Sends what [`Server::prepare`] made.
     pub async fn send_prepared(&self, session: &str, prompt: &Prompt, request: Prepared) -> Result<Option<String>, WireError> {
-        self.apply_choice(session, prompt).await?;
         self.post_prepared(session, prompt, request).await
     }
 
-    /// Posts the already-prepared command or prompt body after [`Self::apply_choice`].
-    pub(crate) async fn post_prepared(&self, session: &str, prompt: &Prompt, request: Prepared) -> Result<Option<String>, WireError> {
-        match request {
-            Prepared::Command(body) => self.write_bytes(&format!("/api/session/{session}/command"), body, Expect::Command).await.map(|_| None),
-            Prepared::Prompt(body) => {
-                let v = self.write_bytes(&format!("/api/session/{session}/prompt"), body, Expect::Prompt(prompt.id.as_deref())).await?;
-                rune_core::marks::mark("net.answered");
-                Ok(v["data"]["id"].as_str().map(str::to_owned))
-            }
+    /// Posts the prompt through the tavcode daemon (`POST /api/threads/:id/messages`).
+    pub(crate) async fn post_prepared(&self, session: &str, prompt: &Prompt, _request: Prepared) -> Result<Option<String>, WireError> {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            rune_core::marks::mark("net.sending");
+            let id = crate::tavcode::Link::for_server(self).send_prompt_full(session, prompt, true).await?;
+            rune_core::marks::mark("net.answered");
+            Ok(id)
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (session, prompt);
+            Err(WireError::unsupported("POST", "/api/threads/messages"))
         }
     }
 
-    /// Desktop's `applySelection`: a prompt that runs now (a steer, or any prompt to an idle
-    /// session) switches the session's agent, then its model, before it's admitted. A queued one
-    /// mustn't reconfigure the turn it waits behind, so it only records its choice.
-    pub(crate) async fn apply_choice(&self, session: &str, prompt: &Prompt) -> Result<(), WireError> {
-        if prompt.delivery == Some(Delivery::Queue) {
-            return Ok(());
-        }
-        if let Some(agent) = &prompt.agent {
-            self.switch_agent(session, agent).await?;
-        }
-        if let Some(m) = &prompt.model {
-            self.switch_model(session, m).await?;
-        }
+    /// Selection is sent inside `SendMessageInput`; no separate switch requests are needed.
+    pub(crate) async fn apply_choice(&self, _session: &str, _prompt: &Prompt) -> Result<(), WireError> {
         Ok(())
     }
 
@@ -610,70 +629,93 @@ impl Server {
 
     /// `decision`: `once`, `always` or `reject`.
     pub async fn reply_permission(&self, session: &str, request: &str, decision: &str) -> Result<(), WireError> {
-        let path = format!("/api/session/{session}/permission/{request}/reply");
-        self.write("POST", &path, Some(serde_json::json!({ "decision": decision }))).await.map(|_| ())
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            crate::tavcode::Link::for_server(self).reply_permission(session, request, decision).await
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let path = format!("/api/session/{session}/permission/{request}/reply");
+            self.write("POST", &path, Some(serde_json::json!({ "decision": decision }))).await.map(|_| ())
+        }
     }
 
     /// Stops the session's current run.
     pub async fn interrupt(&self, session: &str) -> Result<(), WireError> {
-        self.write("POST", &format!("/api/session/{session}/interrupt"), None).await.map(|_| ())
+        self.stop(session).await.map(|_| ())
     }
 
-    /// Stop, as Desktop's composer asks it (`session/composer/adapter.ts:56-60`): `interrupt`
-    /// with `resume=true`, so the server goes on with the steers already waiting (and manual
-    /// compactions and moves) while queued prompts stay parked.
+    /// Stops the session's active turn (`POST /api/threads/:id/stop`).
     pub async fn stop(&self, session: &str) -> Result<Option<bool>, WireError> {
-        self.write("POST", &format!("/api/session/{session}/interrupt?resume=true"), None).await.map(|v| v["interrupted"].as_bool())
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            crate::tavcode::Link::for_server(self).stop(session).await
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.write("POST", &format!("/api/session/{session}/interrupt?resume=true"), None).await.map(|v| v["interrupted"].as_bool())
+        }
     }
 
-    /// `session.background`: moves the session's running shells and subagents that block its run
-    /// to the background, so the run goes on to its next step. The server moves each job once
-    /// and ignores the call when nothing blocks.
+    /// `session.background`: unsupported on tavcode daemon.
     pub async fn background(&self, session: &str) -> Result<(), WireError> {
         self.write("POST", &format!("/api/session/{session}/background"), None).await.map(|_| ())
     }
 
     pub async fn create_session(&self, directory: &str) -> Result<SessionInfo, WireError> {
-        self.create(serde_json::json!({ "location": { "directory": directory } })).await
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            crate::tavcode::Link::for_server(self).create_session(None, directory, None, None, None).await
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.create(serde_json::json!({ "location": { "directory": directory } })).await
+        }
     }
 
-    /// `create_session` under `id`, running `agent` and `model` from the start (Desktop's
-    /// `session.create` from the new-session page), so its first prompt needs no switches.
+    /// Creates a thread under client-chosen `id` with `agent` (runtime mode) and `model`.
     pub async fn create_session_as(&self, id: &str, directory: &str, agent: Option<&str>, model: Option<&model::ModelRef>) -> Result<SessionInfo, WireError> {
-        let mut body = serde_json::json!({ "id": id, "location": { "directory": directory } });
-        if let Some(agent) = agent {
-            body["agent"] = agent.into();
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            crate::tavcode::Link::for_server(self).create_session(Some(id), directory, None, agent, model).await
         }
-        if let Some(m) = model {
-            body["model"] = serde_json::json!({ "id": m.id, "providerID": m.provider });
-            if !m.variant.is_empty() && m.variant != "default" {
-                body["model"]["variant"] = m.variant.clone().into();
+        #[cfg(target_arch = "wasm32")]
+        {
+            let mut body = serde_json::json!({ "id": id, "location": { "directory": directory } });
+            if let Some(agent) = agent {
+                body["agent"] = agent.into();
             }
+            if let Some(m) = model {
+                body["model"] = serde_json::json!({ "id": m.id, "providerID": m.provider });
+                if !m.variant.is_empty() && m.variant != "default" {
+                    body["model"]["variant"] = m.variant.clone().into();
+                }
+            }
+            self.create(body).await
         }
-        self.create(body).await
     }
 
+    #[cfg(target_arch = "wasm32")]
     async fn create(&self, body: Value) -> Result<SessionInfo, WireError> {
         let v = self.write("POST", "/api/session", Some(body)).await?;
         let info = model::parse_session(v.get("data").unwrap_or(&v));
         if info.id.is_empty() { Err(WireError::new("POST", "/api/session", WireKind::Shape("no session in the reply".into()))) } else { Ok(info) }
     }
 
-    /// Create and admit the first prompt, calling `after_create` between `POST /api/session` and
-    /// `POST /prompt` (used by the fail-open `<= 1 s` new-session browser-attach gate).
+    /// Creates a conversation under `id` and sends its first prompt.
     pub async fn start_as(&self, id: &str, directory: &str, prompt: &Prompt, after_create: impl FnOnce(&SessionInfo)) -> Result<SessionInfo, WireError> {
         let info = self.create_session_as(id, directory, prompt.agent.as_deref(), prompt.model.as_ref()).await?;
-        // The create already chose the agent and model, so no switches before the prompt.
         after_create(&info);
         self.admit_first_prompt_boxed(id, directory, prompt).await.map(|()| info)
     }
-    #[inline(never)] fn admit_first_prompt_boxed<'a>(&'a self, id: &'a str, directory: &'a str, prompt: &'a Prompt) -> crate::async_task::BoxFuture<'a, Result<(), WireError>> { Box::pin(async move {
-        let prompt = self.with_mentions(Some(directory), id, prompt).await;
-        match self.write_bytes(&format!("/api/session/{id}/prompt"), prompt.body_bytes(), Expect::Prompt(prompt.id.as_deref())).await {
+    #[inline(never)] fn admit_first_prompt_boxed<'a>(&'a self, id: &'a str, _directory: &'a str, prompt: &'a Prompt) -> crate::async_task::BoxFuture<'a, Result<(), WireError>> { Box::pin(async move {
+        #[cfg(not(target_arch = "wasm32"))]
+        let res = crate::tavcode::Link::for_server(self).send_prompt_full(id, prompt, false).await;
+        #[cfg(target_arch = "wasm32")]
+        let res: Result<Option<String>, WireError> = Err(WireError::unsupported("POST", "/api/threads/messages"));
+        match res {
             Ok(_) => Ok(()),
             Err(e) => {
-                // A lost reply may be the only missing part of a successful first turn.
-                // Deleting the session then destroys both the message and its receipt.
                 if e.is_skill_load_error() || matches!(e.kind, WireKind::Status { status, .. } if (400..500).contains(&status) && ![408, 409, 425, 429].contains(&status)) {
                     self.delete_session(id).await.ok();
                 }
@@ -682,9 +724,7 @@ impl Server {
         }
     }) }
 
-    /// `worktree.create`: a new worktree of `project` from the checkout `from`, on `branch` or
-    /// the checkout's current one; returns its directory. The server runs the project's setup
-    /// script before it answers (often a dependency install), so this waits up to ten minutes.
+    /// `worktree.create`: unsupported standalone endpoint on tavcode daemon.
     pub async fn create_worktree(&self, project: &str, from: &str, branch: Option<&str>) -> Result<String, WireError> {
         let mut body = serde_json::json!({ "projectID": project, "from": from });
         if let Some(b) = branch {
@@ -694,18 +734,28 @@ impl Server {
         v.get("data").unwrap_or(&v)["directory"].as_str().map(str::to_owned).ok_or_else(|| WireError::new("POST", "/api/worktree", WireKind::Shape("no directory in the reply".into())))
     }
 
-    /// `worktree.remove`, forced: deletes the worktree `directory` of `project` and every file in
-    /// it, waiting up to two minutes (Desktop's `WORKSPACE_REMOVE_TIMEOUT_MS`).
+    /// `worktree.remove`, forced.
     pub async fn remove_worktree(&self, project: &str, directory: &str) -> Result<(), WireError> {
         self.remove_worktree_force(project, directory, true).await
     }
 
-    /// `StartInNewWorktree`: the worktree, then `start_as` in it.
+    /// Creates a conversation with `isolation: "worktree"` and sends its first prompt.
     #[allow(clippy::too_many_arguments)]
-    pub async fn start_in_new_worktree(&self, id: &str, project: &str, from: &str, branch: Option<&str>, prompt: &Prompt, made: impl FnOnce(), after_create: impl FnOnce(&SessionInfo)) -> Result<SessionInfo, WireError> {
-        let directory = self.create_worktree(project, from, branch).await?;
-        made();
-        self.start_as(id, &directory, prompt, after_create).await
+    pub async fn start_in_new_worktree(&self, id: &str, _project: &str, from: &str, _branch: Option<&str>, prompt: &Prompt, made: impl FnOnce(), after_create: impl FnOnce(&SessionInfo)) -> Result<SessionInfo, WireError> {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let info = crate::tavcode::Link::for_server(self)
+                .create_session(Some(id), from, Some("worktree"), prompt.agent.as_deref(), prompt.model.as_ref())
+                .await?;
+            made();
+            after_create(&info);
+            self.admit_first_prompt_boxed(id, &info.directory, prompt).await.map(|()| info)
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (id, from, prompt, made, after_create);
+            Err(WireError::unsupported("POST", "/api/threads"))
+        }
     }
 
     /// `vcs.branch.list`: up to 50 branches at `directory` whose names hold `search`.
@@ -714,40 +764,86 @@ impl Server {
         self.get_json_with(&path, crate::project::parse_branches_bytes).await
     }
 
-    /// Resolves `directory` (`GET /api/location?location[directory]=…`), registering its project
-    /// on the server as Desktop's `projects.add` does.
+    /// Resolves and registers `directory` as a project via `POST /api/projects`.
     pub async fn resolve_location(&self, directory: &str) -> Result<model::LocationInfo, WireError> {
-        let path = format!("/api/location?location%5Bdirectory%5D={}", encode_component(directory));
-        self.get_json_with(&path, crate::project::parse_location_bytes).await?
-            .ok_or_else(|| WireError::new("GET", &path, WireKind::Shape("no location in the reply".into())))
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            crate::tavcode::Link::for_server(self).resolve_location(directory).await
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let path = format!("/api/location?location%5Bdirectory%5D={}", encode_component(directory));
+            self.get_json_with(&path, crate::project::parse_location_bytes).await?
+                .ok_or_else(|| WireError::new("GET", &path, WireKind::Shape("no location in the reply".into())))
+        }
     }
 
-    /// Lists the server's non-archived projects (`GET /api/project`).
+    /// The server's home / default directory.
+    pub async fn default_directory(&self) -> String {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            crate::tavcode::Link::for_server(self).default_directory().await
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.get_json_with("/api/location", crate::project::parse_location_bytes)
+                .await
+                .ok()
+                .flatten()
+                .map_or_else(String::new, |loc| loc.directory)
+        }
+    }
+
+    /// Lists raw [`crate::project::WireProject`] entries from the daemon bootstrap.
+    pub async fn fetch_wire_projects(&self) -> Result<Vec<crate::project::WireProject>, WireError> {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            crate::tavcode::Link::for_server(self).wire_projects().await
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.get_json_with("/api/project", crate::project::parse_projects_wire_bytes).await
+        }
+    }
+
+    /// Lists the daemon's projects from bootstrap.
     pub async fn projects(&self) -> Result<Vec<model::Project>, WireError> {
-        let scope = self.project_scope();
-        let raw = self.get_json_with("/api/project", crate::project::parse_projects_wire_bytes).await?;
-        Ok(crate::project::with_project_scope(scope, || crate::project::commit_projects(raw)))
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            crate::tavcode::Link::for_server(self).projects(self.project_scope()).await
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let scope = self.project_scope();
+            let raw = self.get_json_with("/api/project", crate::project::parse_projects_wire_bytes).await?;
+            Ok(crate::project::with_project_scope(scope, || crate::project::commit_projects(raw)))
+        }
     }
 
-    /// Running session IDs (`GET /api/session/active`), streamed directly from UTF-8 JSON bytes.
-    pub(crate) async fn active_sessions(&self) -> Result<Vec<String>, WireError> {
-        self.get_json_with("/api/session/active", crate::project::parse_active_session_ids_bytes).await
+    /// Running session IDs from the daemon bootstrap / WebSocket state.
+    pub async fn active_sessions(&self) -> Result<Vec<String>, WireError> {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            crate::tavcode::Link::for_server(self).active_sessions().await
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.get_json_with("/api/session/active", crate::project::parse_active_session_ids_bytes).await
+        }
     }
 
-    /// All worktree directories and OpenCode-managed worktree directories for `project`,
-    /// excluding `root`, decoded in one zero-DOM pass from `GET /api/worktree?projectID=…`.
+    /// All worktree directories and managed worktree directories for `project`, excluding `root`.
     pub(crate) async fn worktrees(&self, project: &str, root: &str) -> Result<(Vec<String>, Vec<String>), WireError> {
         let path = format!("/api/worktree?projectID={}", encode_component(project));
         self.get_json_with(&path, |bytes| crate::project::parse_worktrees_pair_bytes(bytes, root)).await
     }
 
-    /// Every direct subagent session of `session`, newest first, in pages of 200 (Desktop's
-    /// `listChildren`).
+    /// Every direct subagent session of `session`, newest first.
     pub async fn children(&self, session: &str) -> Result<Vec<model::SessionInfo>, WireError> {
         self.fetch_children(session).await
     }
 
-    /// Registers `directory` as a project on the server and returns its resolved location and the
+    /// Registers `directory` as a project on the daemon and returns its resolved location and the
     /// refreshed project list.
     pub async fn open_project(&self, directory: &str) -> Result<(model::LocationInfo, Vec<model::Project>), WireError> {
         let location = self.resolve_location(directory).await?;
@@ -756,26 +852,61 @@ impl Server {
     }
 
     pub async fn delete_session(&self, session: &str) -> Result<(), WireError> {
-        self.write("DELETE", &format!("/api/session/{session}"), None).await.map(|_| ())
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            crate::tavcode::Link::for_server(self).delete(session).await
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.write("DELETE", &format!("/api/session/{session}"), None).await.map(|_| ())
+        }
     }
 
     pub async fn cancel_inbox(&self, session: &str, item: &str) -> Result<(), WireError> {
-        self.write("DELETE", &format!("/api/session/{session}/inbox/{item}"), None).await.map(|_| ())
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            crate::tavcode::Link::for_server(self).withdraw_queued(session, item).await
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.write("DELETE", &format!("/api/session/{session}/inbox/{item}"), None).await.map(|_| ())
+        }
     }
 
     pub async fn set_delivery(&self, session: &str, item: &str, delivery: Delivery) -> Result<(), WireError> {
-        let body = serde_json::json!({ "delivery": delivery.as_str() });
-        self.write("PATCH", &format!("/api/session/{session}/inbox/{item}"), Some(body)).await.map(|_| ())
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            crate::tavcode::Link::for_server(self).set_delivery(session, item, delivery).await
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let body = serde_json::json!({ "delivery": delivery.as_str() });
+            self.write("PATCH", &format!("/api/session/{session}/inbox/{item}"), Some(body)).await.map(|_| ())
+        }
     }
 
-    /// Open permission requests for `session`, propagating errors so callers never prune on failure.
+    /// Open permission requests for `session`.
     pub async fn pending_permissions(&self, session: &str) -> Result<Vec<Pending>, WireError> {
-        self.get_json_with(&format!("/api/session/{session}/permission"), Pending::parse_permissions_bytes).await
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            crate::tavcode::Link::for_server(self).pending_requests(session, false).await
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.get_json_with(&format!("/api/session/{session}/permission"), Pending::parse_permissions_bytes).await
+        }
     }
 
-    /// Open structured forms for `session`, propagating errors so callers never prune on failure.
+    /// Open structured forms and secret requests for `session`.
     pub async fn pending_forms(&self, session: &str) -> Result<Vec<Pending>, WireError> {
-        self.get_json_with(&format!("/api/session/{session}/form"), Pending::parse_forms_bytes).await
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            crate::tavcode::Link::for_server(self).pending_requests(session, true).await
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.get_json_with(&format!("/api/session/{session}/form"), Pending::parse_forms_bytes).await
+        }
     }
 
     /// The session's open permission requests and forms.
@@ -786,15 +917,7 @@ impl Server {
     }
 }
 
-/// Non-blocking approximate heap bytes retained by the native shared SSE reactor's active stream
-/// framing buffers and pending attach queue (`0` on `wasm32`).
+/// SSE reactor is replaced by the daemon WebSocket link; retained as zero for perf diagnostics.
 pub fn sse_reactor_estimated_bytes() -> usize {
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        sse_reactor::estimated_bytes()
-    }
-    #[cfg(target_arch = "wasm32")]
-    {
-        0
-    }
+    0
 }

@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use opencode_kit::{client::Server, model::WireMessagePage};
+use opencode_kit::{client::{MessagePageRequest, Server}, model::WireMessagePage};
 use rune::time::Instant;
 
 use super::{Fetch, FetchOpts};
@@ -43,7 +43,7 @@ impl Drop for EarlyWorkerGuard {
 
 /// Pre-connect head-start page read for the restored session.
 pub struct Early {
-    path: String,
+    request: MessagePageRequest,
     asked: Instant,
     state: Arc<Mutex<State>>,
     worker_running: Arc<AtomicBool>,
@@ -55,21 +55,21 @@ pub struct Early {
 const FRESH: Duration = Duration::from_secs(10);
 
 impl Early {
-    /// Asks `server` for `path` on a thread of its own.
+    /// Asks `server` for `request` on a thread of its own.
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn ask(server: &Server, path: String) -> Option<Early> {
+    pub fn ask(server: &Server, request: MessagePageRequest) -> Option<Early> {
         let asked = Instant::now();
         let state = Arc::new(Mutex::new(State::InFlight { asked, on_done: None }));
         let worker_running = Arc::new(AtomicBool::new(true));
         let ready_unclaimed = Arc::new(AtomicBool::new(false));
-        let (server, asked_path, shared) = (server.clone(), path.clone(), state.clone());
+        let (server, asked_req, shared) = (server.clone(), request.clone(), state.clone());
         let (worker_ref, ready_ref) = (Arc::clone(&worker_running), Arc::clone(&ready_unclaimed));
         std::thread::Builder::new()
             .name("opencode-first-page".into())
             .spawn(move || {
                 procwatch::alloc::tag_thread("desktop.pages");
                 let _worker_guard = EarlyWorkerGuard(worker_ref);
-                let answer = opencode_kit::async_task::block_on_fast(server.read_early_message_page(&asked_path)).ok();
+                let answer = opencode_kit::async_task::block_on_fast(server.read_early_message_page(&asked_req)).ok();
                 let ended = Instant::now();
                 let deliver = {
                     let mut guard = shared.lock().unwrap_or_else(PoisonError::into_inner);
@@ -93,7 +93,7 @@ impl Early {
                 }
             })
             .ok()?;
-        Some(Early { path, asked, state, worker_running, ready_unclaimed })
+        Some(Early { request, asked, state, worker_running, ready_unclaimed })
     }
 
     /// Lock-free UI-thread check whether `"opencode-first-page"` is still executing (including any
@@ -104,10 +104,10 @@ impl Early {
             || (self.ready_unclaimed.load(Ordering::Acquire) && self.asked.elapsed() < FRESH)
     }
 
-    /// Claims the early read for `path` without blocking. If still in flight, `make_on_done`
+    /// Claims the early read for `request` without blocking. If still in flight, `make_on_done`
     /// registers the completion callback executed on `"opencode-first-page"` when it finishes.
-    pub(super) fn claim(&self, path: &str, make_on_done: impl FnOnce(Instant) -> OnDone) -> Claim {
-        if self.path != path {
+    pub(super) fn claim(&self, request: &MessagePageRequest, make_on_done: impl FnOnce(Instant) -> OnDone) -> Claim {
+        if self.request != *request {
             return Claim::Miss;
         }
         let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
@@ -127,12 +127,12 @@ impl Early {
     }
 }
 
-/// The live reader's direct HTTP reads of `server`.
+/// The live reader's direct reads of `server`.
 pub(super) fn fetch(server: Server) -> Fetch {
-    Arc::new(move |path, opts: FetchOpts| {
-        let (server, path) = (server.clone(), path.to_owned());
+    Arc::new(move |request, opts: FetchOpts| {
+        let (server, request) = (server.clone(), request.clone());
         Box::pin(async move {
-            server.read_message_page(&path, opts.explicit_open, opts.single_message).await.map(|(page, t)| {
+            server.read_message_page(&request, opts.explicit_open, opts.single_message).await.map(|(page, t)| {
                 crate::telemetry::note_read(t.first_byte, t.bytes, t.parsing);
                 page
             })

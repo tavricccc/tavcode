@@ -7,7 +7,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::async_task::BoxFuture;
-use crate::client::{Inline, Prepared, Prompt, Server, encode_component, export_filename};
+use crate::client::{Inline, Prepared, Prompt, Server, SessionQuery, encode_component, export_filename};
 use crate::model::{self, Delivery, ModelRef, Pending, SessionInfo};
 use crate::wire_error::{WireError, WireKind};
 
@@ -56,12 +56,17 @@ impl Server {
         })
     }
 
-    /// `session.update` with a title: the body is `{"title": …}` and nothing else.
-    /// An empty title asks the server to regenerate the title with a model call (90 s timeout,
-    /// `packages/app/src/session/commands/regenerate-title-machine.ts:4`).
+    /// Renames `session` via `POST /api/threads/:id/organize`.
     pub async fn rename_session(&self, session: &str, title: &str) -> Result<(), WireError> {
-        let timeout = if title.is_empty() { Duration::from_secs(90) } else { Duration::from_secs(15) };
-        self.write_within("PATCH", &format!("/api/session/{session}"), Some(serde_json::json!({ "title": title })), timeout).await.map(|_| ())
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            crate::tavcode::Link::for_server(self).rename(session, title).await
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let timeout = if title.is_empty() { Duration::from_secs(90) } else { Duration::from_secs(15) };
+            self.write_within("PATCH", &format!("/api/session/{session}"), Some(serde_json::json!({ "title": title })), timeout).await.map(|_| ())
+        }
     }
 
     /// `worktree.remove`: deletes the worktree `directory` of `project`, waiting up to 60 s when
@@ -72,9 +77,16 @@ impl Server {
         self.write_within("DELETE", "/api/worktree", Some(body), timeout).await.map(|_| ())
     }
 
-    /// Marks `session` read up to `idle` (`POST /api/session/:id/view`, Desktop's `session.view`).
-    pub async fn view(&self, session: &str, idle: i64) -> Result<(), WireError> {
-        self.write("POST", &format!("/api/session/{session}/view"), Some(serde_json::json!({ "idle": idle }))).await.map(|_| ())
+    /// Marks `session` read (`PATCH /api/threads/:id` with `{"unread": false}`).
+    pub async fn view(&self, session: &str, _idle: i64) -> Result<(), WireError> {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            crate::tavcode::Link::for_server(self).view(session).await
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.write("POST", &format!("/api/session/{session}/view"), Some(serde_json::json!({ "idle": _idle }))).await.map(|_| ())
+        }
     }
 
     /// Replaces `session`'s metadata (`PATCH /api/session/:id` with `{ metadata }`).
@@ -82,14 +94,28 @@ impl Server {
         self.write("PATCH", &format!("/api/session/{session}"), Some(serde_json::json!({ "metadata": metadata }))).await.map(|_| ())
     }
 
-    /// Archives `session` (`PATCH /api/session/:id` with `{ archived: true }`, Desktop's `session.update`).
+    /// Archives `session` (`POST /api/threads/:id/organize` with `action: "settle"`).
     pub async fn archive(&self, session: &str) -> Result<(), WireError> {
-        self.write("PATCH", &format!("/api/session/{session}"), Some(serde_json::json!({ "archived": true }))).await.map(|_| ())
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            crate::tavcode::Link::for_server(self).set_archived(session, true).await
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.write("PATCH", &format!("/api/session/{session}"), Some(serde_json::json!({ "archived": true }))).await.map(|_| ())
+        }
     }
 
-    /// Brings `session` back from the archive (`PATCH /api/session/:id` with `{ archived: false }`).
+    /// Brings `session` back from the archive (`POST /api/threads/:id/organize` with `action: "unsettle"`).
     pub async fn unarchive(&self, session: &str) -> Result<(), WireError> {
-        self.write("PATCH", &format!("/api/session/{session}"), Some(serde_json::json!({ "archived": false }))).await.map(|_| ())
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            crate::tavcode::Link::for_server(self).set_archived(session, false).await
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.write("PATCH", &format!("/api/session/{session}"), Some(serde_json::json!({ "archived": false }))).await.map(|_| ())
+        }
     }
 
     /// Waits for `session`'s active run to settle (`POST /api/experimental/session/:id/wait`).
@@ -182,13 +208,21 @@ impl Server {
         self.post_prepared(session, prompt, request).await
     }
 
-    /// `session.compact` (`packages/app/src/session/commands/use-session-commands.tsx:256-261`,
-    /// `packages/client/src/solid/data.ts:1948-1972`): switches to the selected composer `model`
-    /// first when present, then asks the server to summarize the session with client-minted `id`.
+    /// Sends `"/compact"` to `session` through the tavcode daemon.
     pub async fn compact(&self, session: &str, id: &str, model: Option<&ModelRef>) -> Result<(), WireError> {
-        self.compact_boxed(session, id, model).await
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            crate::tavcode::Link::for_server(self)
+                .send_text(session, "/compact", Some(id), model)
+                .await
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.compact_boxed(session, id, model).await
+        }
     }
 
+    #[cfg(target_arch = "wasm32")]
     #[cold]
     #[inline(never)]
     fn compact_boxed<'a>(&'a self, session: &'a str, id: &'a str, model: Option<&'a ModelRef>) -> BoxFuture<'a, Result<(), WireError>> {
@@ -303,13 +337,19 @@ impl Server {
         })
     }
 
-    /// Replies to structured form `form` in `session` (`POST /api/session/:id/form/:form/reply`).
-    /// For global MCP elicitations (`session == "global"`), attaches `x-opencode-directory`
-    /// with percent-encoded `directory` (`packages/client/src/solid/data.ts:2320-2352`).
-    pub async fn reply_form_in(&self, session: &str, form: &str, answer: Value, directory: Option<&str>) -> Result<(), WireError> {
-        self.reply_form_in_boxed(session, form, answer, directory).await
+    /// Replies to structured form or secret `form` in `session`.
+    pub async fn reply_form_in(&self, session: &str, form: &str, answer: Value, _directory: Option<&str>) -> Result<(), WireError> {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            crate::tavcode::Link::for_server(self).reply_form(session, form, Some(answer)).await
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.reply_form_in_boxed(session, form, answer, _directory).await
+        }
     }
 
+    #[cfg(target_arch = "wasm32")]
     #[cold]
     #[inline(never)]
     fn reply_form_in_boxed<'a>(&'a self, session: &'a str, form: &'a str, answer: Value, directory: Option<&'a str>) -> BoxFuture<'a, Result<(), WireError>> {
@@ -321,14 +361,20 @@ impl Server {
         })
     }
 
-    /// Cancels structured form `form` in `session` (`DELETE /api/session/:id/form/:form`).
-    /// For global MCP elicitations (`session == "global"`), attaches `x-opencode-directory`
-    /// (`packages/client/src/solid/data.ts:2320-2352`).
-    pub async fn cancel_form_in(&self, session: &str, form: &str, directory: Option<&str>) -> Result<(), WireError> {
-        let path = format!("/api/session/{session}/form/{form}");
-        self.write_form("DELETE", &path, None, session, directory).await
+    /// Cancels structured form or secret `form` in `session`.
+    pub async fn cancel_form_in(&self, session: &str, form: &str, _directory: Option<&str>) -> Result<(), WireError> {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            crate::tavcode::Link::for_server(self).reply_form(session, form, None).await
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let path = format!("/api/session/{session}/form/{form}");
+            self.write_form("DELETE", &path, None, session, _directory).await
+        }
     }
 
+    #[cfg(target_arch = "wasm32")]
     #[cold]
     #[inline(never)]
     fn write_form<'a>(&'a self, method: &'static str, path: &'a str, body: Option<&'a [u8]>, session: &'a str, directory: Option<&'a str>) -> BoxFuture<'a, Result<(), WireError>> {
@@ -349,114 +395,62 @@ impl Server {
         })
     }
 
-    /// Open global forms (such as MCP elicitations with `sessionID == "global"`) for `directory`
-    /// (`GET /api/form?location[directory]=…`, `packages/client/src/solid/data.ts:2320-2352`).
-    pub async fn pending_global_forms(&self, directory: Option<&str>) -> Result<Vec<Pending>, WireError> {
-        self.pending_global_forms_boxed(directory).await
+    /// Open global forms (always empty on tavcode daemon).
+    pub async fn pending_global_forms(&self, _directory: Option<&str>) -> Result<Vec<Pending>, WireError> {
+        Ok(Vec::new())
     }
 
-    #[inline(never)]
-    fn pending_global_forms_boxed<'a>(&'a self, directory: Option<&'a str>) -> BoxFuture<'a, Result<Vec<Pending>, WireError>> {
-        Box::pin(async move {
-            let path = format!("/api/form{}", crate::integration::location_query(directory));
-            let v = self.get(&path).await?;
-            let fallback_dir = v["location"]["directory"]
-                .as_str()
-                .filter(|d| !d.is_empty())
-                .or_else(|| directory.filter(|d| !d.is_empty()));
-            Ok(v["data"]
-                .as_array()
-                .or_else(|| v.as_array())
-                .into_iter()
-                .flatten()
-                .filter_map(|item| {
-                    let mut parsed = model::parse_form(item)?;
-                    if parsed.session() != "global" {
-                        return None;
-                    }
-                    if let Pending::Form { directory: dir, .. } = &mut parsed
-                        && dir.is_none()
-                        && let Some(d) = fallback_dir
-                    {
-                        *dir = Some(d.to_owned());
-                    }
-                    Some(parsed)
-                })
-                .collect())
-        })
+    /// Reads a session list filtered by `query` from the daemon bootstrap / live state.
+    pub async fn fetch_sessions(&self, query: &SessionQuery) -> Result<Vec<SessionInfo>, WireError> {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            crate::tavcode::Link::for_server(self).fetch_sessions(query).await
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = query;
+            self.get_json_within_with(crate::client::SESSION_INDEX_PATH, SESSION_GET_TIMEOUT, SessionInfo::parse_sessions_bytes).await
+        }
     }
 
-    /// Reads a session list (such as [`crate::client::SESSION_INDEX_PATH`]), streaming raw UTF-8
-    /// JSON bytes directly into `Vec<SessionInfo>` without building intermediate `Value` DOMs.
-    pub async fn fetch_sessions(&self, path: &str) -> Result<Vec<SessionInfo>, WireError> {
-        self.fetch_sessions_boxed(path).await
-    }
-
-    #[inline(never)]
-    fn fetch_sessions_boxed<'a>(&'a self, path: &'a str) -> BoxFuture<'a, Result<Vec<SessionInfo>, WireError>> {
-        Box::pin(async move {
-            self.get_json_within_with(path, SESSION_GET_TIMEOUT, SessionInfo::parse_sessions_bytes).await
-        })
-    }
-
-    /// Reads one session (`GET /api/session/:id`), streaming raw UTF-8 JSON bytes directly into
-    /// [`SessionInfo`] without building an intermediate `Value` DOM.
+    /// Reads one session from the daemon bootstrap / live state.
     pub async fn fetch_session(&self, id: &str) -> Result<SessionInfo, WireError> {
-        self.fetch_session_boxed(id).await
-    }
-
-    #[inline(never)]
-    fn fetch_session_boxed<'a>(&'a self, id: &'a str) -> BoxFuture<'a, Result<SessionInfo, WireError>> {
-        Box::pin(async move {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            crate::tavcode::Link::for_server(self).fetch_session(id).await
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
             let path = format!("/api/session/{}", encode_component(id));
             self.get_json_within_with(&path, SESSION_GET_TIMEOUT, SessionInfo::parse_session_bytes)
                 .await
                 .map(|opt| opt.unwrap_or_else(SessionInfo::empty_wire))
-        })
-    }
-
-    /// SSE activity can trigger an individual read even for sessions excluded from
-    /// the index. An older server without the experimental endpoint only has ordinary forks.
-    pub(crate) async fn listed_session(&self, id: &str) -> Result<Option<SessionInfo>, WireError> {
-        let info = self.fetch_session(id).await?;
-        if info.fork_source().is_some() {
-            match self.get(&format!("/api/experimental/session/{}/side/metadata", encode_component(id))).await {
-                Ok(meta) if meta["data"]["mainSessionID"].is_string() => return Ok(None),
-                Err(e) if e.status() != Some(404) => return Err(e),
-                _ => {}
-            }
         }
-        Ok(Some(info))
     }
 
-    /// Every direct subagent session of `session`, newest first, in pages of 200 (Desktop's
-    /// `listChildren`), streaming each page directly without building intermediate `Value` DOMs.
+    /// Looks up one session from the daemon state, returning `Ok(None)` when absent.
+    pub(crate) async fn listed_session(&self, id: &str) -> Result<Option<SessionInfo>, WireError> {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            crate::tavcode::Link::for_server(self).listed_session(id).await
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            Ok(Some(self.fetch_session(id).await?))
+        }
+    }
+
+    /// Every direct subagent session of `session`, newest first.
     pub async fn fetch_children(&self, session: &str) -> Result<Vec<SessionInfo>, WireError> {
-        self.fetch_children_boxed(session).await
-    }
-
-    #[inline(never)]
-    fn fetch_children_boxed<'a>(&'a self, session: &'a str) -> BoxFuture<'a, Result<Vec<SessionInfo>, WireError>> {
-        Box::pin(async move {
-            const PAGE: usize = 200;
-            let mut out = Vec::new();
-            let mut path = format!("/api/session?parentID={}&order=desc&limit={PAGE}", encode_component(session));
-            loop {
-                let (sessions, next) = self.get_json_within_with(
-                    &path,
-                    SESSION_GET_TIMEOUT,
-                    SessionInfo::parse_sessions_page_bytes,
-                ).await?;
-                let full = sessions.len() >= PAGE;
-                out.extend(sessions);
-                match next {
-                    Some(cursor) if full => {
-                        path = format!("/api/session?cursor={}&limit={PAGE}", encode_component(&cursor));
-                    }
-                    _ => return Ok(out),
-                }
-            }
-        })
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            crate::tavcode::Link::for_server(self).fetch_children(session).await
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = session;
+            Ok(Vec::new())
+        }
     }
 }
 

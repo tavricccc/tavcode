@@ -1,6 +1,7 @@
 //! Wire transport, zero-DOM streaming JSON extraction, off-UI interning, and retry classification
 //! for [`super::PickerReads`] and [`crate::catalog`].
 
+#[allow(dead_code)]
 mod catalogs;
 
 use std::borrow::Cow;
@@ -9,13 +10,12 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 use opencode_kit::client::Server;
-use opencode_kit::integration::{Integration, location_query};
+use opencode_kit::integration::Integration;
 use rune::machine::Attempt;
 use rune::time::Instant;
 use rustc_hash::FxHashMap;
 use serde_json::{Number, Value};
 
-use self::catalogs::{decode_integrations_only, decode_picker_bytes};
 use super::PickerList;
 use crate::catalog::ProviderInfo;
 use crate::list_intern::StoredList;
@@ -24,8 +24,6 @@ use crate::list_intern::StoredList;
 /// 500 ms -> 1 s -> 2 s -> 4 s -> 5 s (capped at 5 s while connected).
 const FIRST_RETRY_MS: u64 = 500;
 const MAX_RETRY_MS: u64 = 5_000;
-const PICKER_READ_TIMEOUT: Duration = Duration::from_secs(15);
-const INTEGRATIONS_SYNC_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_JSON_DEPTH: usize = 128;
 const STAGED_REPLY_TTL: Duration = Duration::from_secs(600);
 const MAX_STAGED_REPLIES: usize = 256;
@@ -178,42 +176,48 @@ fn is_retryable_catalog_error(err: &opencode_kit::wire_error::WireError) -> bool
     }
 }
 
+async fn fetch_from_link(server: &Server, list: PickerList) -> Result<Value, opencode_kit::wire_error::WireError> {
+    let link = opencode_kit::tavcode::Link::for_server(server);
+    match list {
+        PickerList::Providers => link.catalog_providers().await,
+        PickerList::Models => link.catalog_models().await,
+        PickerList::Agents => Ok(link.catalog_agents()),
+        PickerList::Config | PickerList::Integrations => Ok(serde_json::json!({ "data": [] })),
+    }
+}
+
 pub(crate) async fn execute(server: &Server, generation: Attempt, list: PickerList, dir: Option<String>, read: PickerRead) -> PickerReadReply {
-    let path = list.path(dir.as_deref());
-    let (value, client_error) = match server.get_json_within_with(&path, PICKER_READ_TIMEOUT, |bytes| decode_picker_bytes(list, bytes)).await {
-        Ok(Some(preparsed)) => (Some(stash_preparsed(list, preparsed)), false),
-        Ok(None) => (None, false),
+    let (value, client_error) = match fetch_from_link(server, list).await {
+        Ok(raw) => match resolve_reply(list, Some(raw)) {
+            Some(preparsed) => (Some(stash_preparsed(list, preparsed)), false),
+            None => (None, false),
+        },
         Err(e) => (None, !is_retryable_catalog_error(&e)),
     };
     PickerReadReply { generation, list, dir, read, value, client_error }
 }
 
-/// Streams a single boot-time default-location catalog (`/api/{provider,config,model,agent}`) off
-/// the UI thread with zero intermediate root `Value` DOM, staging the pre-interned payload as a
-/// `Value::Number` ticket for [`super::first`].
+/// Loads a single boot-time catalog from the tavcode [`Link`](opencode_kit::tavcode::Link)
+/// through [`resolve_reply`] and stages it for [`super::first`].
 pub async fn fetch_boot_staged(server: &Server, list: PickerList) -> Option<Value> {
-    let path = list.path(None);
-    match server.get_json_within_with(&path, PICKER_READ_TIMEOUT, |bytes| decode_picker_bytes(list, bytes)).await {
-        Ok(Some(preparsed)) => Some(stash_preparsed(list, preparsed)),
-        Ok(None) | Err(_) => None,
+    let raw = fetch_from_link(server, list).await.ok()?;
+    let preparsed = resolve_reply(list, Some(raw))?;
+    Some(stash_preparsed(list, preparsed))
+}
+
+/// Loads a single catalog sync read from the tavcode [`Link`](opencode_kit::tavcode::Link)
+/// through [`resolve_reply`] and stages it as a ticket.
+pub(crate) async fn fetch_staged(server: &Server, list: PickerList, _dir: Option<&str>) -> Option<Value> {
+    let raw = fetch_from_link(server, list).await.ok()?;
+    match resolve_reply(list, Some(raw)) {
+        Some(preparsed) => Some(stash_preparsed(list, preparsed)),
+        None => Some(Value::Null),
     }
 }
 
-/// Streams a single catalog sync read off the UI thread and stages the pre-interned payload as a
-/// `Value::Number` ticket (or `Value::Null` on a valid non-array 2xx reply).
-pub(crate) async fn fetch_staged(server: &Server, list: PickerList, dir: Option<&str>) -> Option<Value> {
-    let path = list.path(dir);
-    match server.get_json_within_with(&path, PICKER_READ_TIMEOUT, |bytes| decode_picker_bytes(list, bytes)).await {
-        Ok(Some(preparsed)) => Some(stash_preparsed(list, preparsed)),
-        Ok(None) => Some(Value::Null),
-        Err(_) => None,
-    }
-}
-
-/// Streams `/api/integration` directly into `Vec<Integration>` without building a root `Value` DOM.
-pub(crate) async fn fetch_integrations(server: &Server, dir: Option<&str>) -> Option<Vec<Integration>> {
-    let path = format!("/api/integration{}", location_query(dir));
-    server.get_json_within_with(&path, INTEGRATIONS_SYNC_TIMEOUT, decode_integrations_only).await.ok()
+/// Integrations are not exposed by the tavcode daemon; returns an empty list without network I/O.
+pub(crate) async fn fetch_integrations(_server: &Server, _dir: Option<&str>) -> Option<Vec<Integration>> {
+    Some(Vec::new())
 }
 
 pub(crate) struct PickerReadReply {

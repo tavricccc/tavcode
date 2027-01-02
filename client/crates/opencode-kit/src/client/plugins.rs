@@ -279,33 +279,11 @@ impl Server {
         }
     }
 
-    /// Resolved UI feature flags for `directory` (`GET /api/experimental/flag`,
-    /// `packages/protocol/src/groups/flag.ts`, `packages/client/src/solid/data.ts:244-252`).
-    /// Distinguishes an older server without the endpoint (404/405/501 without
-    /// `LocationNotFoundError` -> `Unsupported`) and an absent directory (404
-    /// `LocationNotFoundError` -> `LocationNotFound`) from transient/malformed errors (`Failed`),
-    /// preserving the canonical `location.directory` returned by the server.
+    /// Resolved UI feature flags for `directory`: tavcode reports loaded with an empty flag map.
     pub async fn flags(&self, directory: Option<&str>) -> super::FlagsOutcome {
-        let path = format!("/api/experimental/flag{}", location_query(directory));
-        match self.get_json_with(&path, parse_flags_bytes).await {
-            Ok(RawFlags { canonical, flags: Some(flags) }) => {
-                super::FlagsOutcome::Loaded { canonical, flags }
-            }
-            Ok(RawFlags { flags: None, .. }) => super::FlagsOutcome::Failed,
-            Err(err) => match err.kind {
-                WireKind::Status { status: 404, ref tag, .. } => {
-                    if tag.as_deref() == Some("LocationNotFoundError") {
-                        super::FlagsOutcome::LocationNotFound
-                    } else {
-                        super::FlagsOutcome::Unsupported
-                    }
-                }
-                WireKind::Status { status: 405 | 501, .. }
-                | WireKind::NotOpenCode { status: 404 | 405 | 501, .. } => {
-                    super::FlagsOutcome::Unsupported
-                }
-                _ => super::FlagsOutcome::Failed,
-            },
+        super::FlagsOutcome::Loaded {
+            canonical: directory.filter(|d| !d.is_empty()).map(str::to_owned),
+            flags: std::collections::BTreeMap::new(),
         }
     }
 }

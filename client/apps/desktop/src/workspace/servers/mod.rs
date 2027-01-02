@@ -45,7 +45,7 @@ fn cli_flag(name: &str) -> bool {
     rune::extra_args().iter().any(|x| x == name)
 }
 
-/// Whether launch targeted an explicit server (`--server` or `OPENCODE_SERVER_URL`).
+/// Whether launch targeted an explicit server (`--server`, `TAVCODE_DAEMON_URL`, or `OPENCODE_SERVER_URL`).
 pub fn has_explicit_server() -> bool {
     static EXPLICIT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *EXPLICIT.get_or_init(|| {
@@ -54,9 +54,11 @@ pub fn has_explicit_server() -> bool {
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
-            std::env::var_os("OPENCODE_SERVER_URL")
-                .and_then(|v| v.into_string().ok())
-                .is_some_and(|v| !v.trim().is_empty())
+            ["TAVCODE_DAEMON_URL", "OPENCODE_SERVER_URL"].into_iter().any(|key| {
+                std::env::var_os(key)
+                    .and_then(|v| v.into_string().ok())
+                    .is_some_and(|v| !v.trim().is_empty())
+            })
         }
         #[cfg(target_arch = "wasm32")]
         {
@@ -111,8 +113,8 @@ pub fn has_local_server_slot() -> bool {
     }
 }
 
-/// Whether `--no-local-server` or `OPENCODE_NO_LOCAL_SERVER` forces remote-only mode for this
-/// session without mutating saved settings.
+/// Whether `--no-local-server`, `TAVCODE_NO_DAEMON_SPAWN`, or `OPENCODE_NO_LOCAL_SERVER` forces
+/// remote-only mode for this session without mutating saved settings.
 pub fn no_local_server_override() -> bool {
     #[cfg(target_arch = "wasm32")]
     {
@@ -123,9 +125,11 @@ pub fn no_local_server_override() -> bool {
         static NO_LOCAL: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         *NO_LOCAL.get_or_init(|| {
             cli_flag("--no-local-server")
-                || std::env::var_os("OPENCODE_NO_LOCAL_SERVER")
-                    .and_then(|v| v.into_string().ok())
-                    .is_some_and(|v| is_truthy_env(&v))
+                || ["TAVCODE_NO_DAEMON_SPAWN", "OPENCODE_NO_LOCAL_SERVER"].into_iter().any(|key| {
+                    std::env::var_os(key)
+                        .and_then(|v| v.into_string().ok())
+                        .is_some_and(|v| is_truthy_env(&v))
+                })
         })
     }
 }

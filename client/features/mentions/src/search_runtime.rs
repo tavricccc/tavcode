@@ -370,8 +370,13 @@ fn run_search(host: &mut dyn MentionsHost, effects: &mut dyn Iterator<Item = sea
                     .or_else(|| parse_session_id_word(&word))
                     .map(str::to_owned);
                 host.mentions_mut().sessions_fetch.request(word, move |word| async move {
-                    let path = format!("/api/session?parentID=null&archived=false&limit=50&search={}", percent_encode(&word));
-                    let mut listed = server.fetch_sessions(&path).await.ok();
+                    let query = opencode_kit::client::SessionQuery {
+                        archived: Some(false),
+                        search: Some(word),
+                        limit: Some(50),
+                        ..Default::default()
+                    };
+                    let mut listed = server.fetch_sessions(&query).await.ok();
                     // Match `createServerSessionEntries` exact-ID lookup (`packages/app/src/composer/model.ts:212-233`).
                     let exact = match exact_id.as_deref() {
                         Some(id) => server.fetch_session(id).await.ok().filter(|s| !s.id.is_empty() && !s.is_archived()),

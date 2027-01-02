@@ -13,7 +13,7 @@ use std::sync::OnceLock;
 
 use rune::Tx;
 
-pub use super::version_notice::WindowNotice;
+pub use super::WindowNotice;
 
 /// Presentation variant for a sidecar version-mismatch or restart status toast.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -77,19 +77,6 @@ static ENV: OnceLock<SidecarEnv> = OnceLock::new();
 /// Registers the host's process-wide resolvers. Call once at startup before any sidecar call.
 pub fn configure(env: SidecarEnv) {
     ENV.set(env).ok();
-}
-
-pub(super) fn data_dir() -> Option<PathBuf> {
-    ENV.get().and_then(|e| (e.data_dir)())
-}
-
-pub(super) fn official_dirs() -> Vec<PathBuf> {
-    ENV.get().map_or_else(Vec::new, |e| (e.official_dirs)())
-}
-
-#[cfg(unix)]
-pub(super) fn rooted() -> bool {
-    ENV.get().is_some_and(|e| (e.rooted)())
 }
 
 pub(super) fn managed_allowed() -> bool {

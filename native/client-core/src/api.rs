@@ -4,6 +4,7 @@
 use futures_util::stream::{FuturesUnordered, StreamExt};
 use crate::protocol::*;
 use anyhow::{Context, Result, anyhow};
+pub use anyhow::Error as ApiError;
 use reqwest::Client;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -1176,6 +1177,45 @@ fn api_status_error(status: reqwest::StatusCode, text: &str) -> ApiStatusError {
         message: None,
         display: status.to_string(),
     }
+}
+
+/// Classified transport or HTTP status failure from [`ApiClient`], so callers outside
+/// `tavcode-client-core` do not need to depend on `reqwest` directly.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ApiErrorKind {
+    Status { status: u16, message: Option<String> },
+    TimedOut,
+    Unreachable(String),
+    Dropped(String),
+    Other(String),
+}
+
+/// Classifies an [`ApiClient`] error for mapping into UI/wire errors.
+pub fn classify_error(error: &anyhow::Error) -> ApiErrorKind {
+    for cause in error.chain() {
+        if let Some(status_err) = cause.downcast_ref::<ApiStatusError>() {
+            return ApiErrorKind::Status {
+                status: status_err.status,
+                message: status_err.message.clone(),
+            };
+        }
+        if let Some(req_err) = cause.downcast_ref::<reqwest::Error>() {
+            if req_err.is_timeout() {
+                return ApiErrorKind::TimedOut;
+            }
+            if req_err.is_connect() {
+                return ApiErrorKind::Unreachable(req_err.to_string());
+            }
+            if req_err.is_body() || req_err.is_decode() {
+                return ApiErrorKind::Dropped(req_err.to_string());
+            }
+            return ApiErrorKind::Unreachable(req_err.to_string());
+        }
+    }
+    if is_unreachable(error) {
+        return ApiErrorKind::Unreachable(error.to_string());
+    }
+    ApiErrorKind::Other(error.to_string())
 }
 
 /// Whether a request failed on its way, so the same request can work a moment later.

@@ -679,9 +679,15 @@ fn run(r: &mut Remote, fx: rune::machine::Effects<search::Effect>, project: Opti
 /// (`session-search.tsx:34-42`). Err when the list failed and no id was found
 /// (`palette.ts:344-347`).
 async fn fetch_page(server: &Server, q: &str, archived: bool, project: Option<&str>) -> Result<Vec<SessionInfo>, ()> {
-    let scope = project.map(|id| format!("&project={}", encode(id))).unwrap_or_default();
+    let query = opencode_kit::client::SessionQuery {
+        archived: Some(archived),
+        project: project.map(str::to_owned),
+        search: Some(q.to_owned()),
+        limit: Some(50),
+        ..Default::default()
+    };
     server
-        .fetch_sessions(&format!("/api/session?parentID=null&archived={archived}&limit=50&search={}{scope}", encode(q)))
+        .fetch_sessions(&query)
         .await
         .map_err(|_| ())
 }

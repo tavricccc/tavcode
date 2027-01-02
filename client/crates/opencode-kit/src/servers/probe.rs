@@ -545,7 +545,7 @@ pub async fn info(http: &HttpBase, timeout: Duration) -> Result<ServerInfo, Requ
     finish_info(fetch_info(http, timeout).await)
 }
 
-/// Probes any [`crate::client::Server`] (HTTP or direct `blood-p2p`) with `GET /api/info`.
+/// Probes any [`crate::client::Server`] with `GET /api/health` (tavcode daemon).
 pub async fn probe_server_conn(
     server: &crate::client::Server,
     timeout: Duration,
@@ -559,9 +559,7 @@ pub async fn probe_server_conn(
         if left.is_zero() {
             return ProbeResult::Unreachable;
         }
-        let res = finish_fetch_info(
-            server.get_json_within_with("/api/info", left, ServerInfo::parse_json_bytes).await,
-        );
+        let res = fetch_info_server(server, left).await;
         match classify_probe_attempt(&server.base, res, &mut count, retries, delay, deadline) {
             ProbeStep::Done(result) => return result,
             ProbeStep::Retry(wait) => crate::async_task::sleep_async(wait).await,
@@ -569,23 +567,50 @@ pub async fn probe_server_conn(
     }
 }
 
-/// Fetches `GET /api/info` from any [`crate::client::Server`] (HTTP or direct `blood-p2p`).
+/// Fetches daemon health as [`ServerInfo`] from any [`crate::client::Server`].
 pub async fn info_server(
     server: &crate::client::Server,
     timeout: Duration,
 ) -> Result<ServerInfo, RequestError> {
-    finish_info(finish_fetch_info(
-        server.get_json_within_with("/api/info", timeout, ServerInfo::parse_json_bytes).await,
-    ))
+    finish_info(fetch_info_server(server, timeout).await)
 }
 
-/// `GET <url>/api/info` with Basic auth when the endpoint has a password, streamed directly into
-/// [`ServerInfo`] without building a `serde_json::Value` DOM.
+async fn fetch_info_server(
+    server: &crate::client::Server,
+    timeout: Duration,
+) -> Result<Option<ServerInfo>, RequestError> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = timeout;
+        let res = crate::tavcode::Link::for_server(server)
+            .health()
+            .await
+            .map(|h| {
+                h.ok.then(|| ServerInfo {
+                    version: h.version.unwrap_or_else(|| "0.0.0".to_owned()),
+                    pid: h.pid.map(u64::from),
+                    hostname: None,
+                    urls: Vec::new(),
+                    tmp: None,
+                    persistent_pty: false,
+                })
+            });
+        finish_fetch_info(res)
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        finish_fetch_info(
+            server
+                .get_json_within_with("/api/info", timeout, ServerInfo::parse_json_bytes)
+                .await,
+        )
+    }
+}
+
+/// `GET <url>/api/health` with Bearer auth when the endpoint has a token.
 async fn fetch_info(http: &HttpBase, timeout: Duration) -> Result<Option<ServerInfo>, RequestError> {
     let server = probe_server(http);
-    let res = server
-        .get_json_within_with("/api/info", timeout, ServerInfo::parse_json_bytes)
-        .await;
+    let res = fetch_info_server(&server, timeout).await;
     drop(server);
-    finish_fetch_info(res)
+    res
 }
