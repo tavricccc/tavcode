@@ -19,7 +19,7 @@ if ($existing -and $existing.State -eq 'Running') {
   throw 'Native update task is already running'
 }
 $scriptFile = Join-Path $PSScriptRoot 'update-running-native.ps1'
-$launcher = Join-Path $repoRoot 'scripts\run-hidden.vbs'
+$launcher = Join-Path $PSScriptRoot 'run-hidden.vbs'
 $pwsh = (Get-Command pwsh).Source
 $wscript = Join-Path $env:SystemRoot 'System32\wscript.exe'
 $argsStr = '//B //Nologo "{0}" "{1}" -NoProfile -NonInteractive -WindowStyle Hidden -File "{2}" -BundleDir "{3}"' -f $launcher, $pwsh, $scriptFile, $BundleDir

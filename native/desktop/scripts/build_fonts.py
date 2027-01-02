@@ -2,7 +2,7 @@
 
 DirectWrite picks one face per weight, so the web app's unicode-range slices have
 to be joined into a single file. Needs `pip install fonttools brotli`; only run it
-again when apps/web/public/fonts changes.
+again when native/web-dist/fonts changes.
 """
 import re
 from pathlib import Path
@@ -12,7 +12,7 @@ from fontTools.ttLib.tables._c_m_a_p import CmapSubtable
 from fontTools.varLib import instancer
 
 ROOT = Path(__file__).resolve().parents[3]
-WEB_FONTS = ROOT / "apps/web/public/fonts"
+WEB_FONTS = ROOT / "native/web-dist/fonts"
 OUT = ROOT / "native/client-ui/assets/fonts"
 FACE = re.compile(
     r"font-family: '(\w+)';.*?font-weight: (\d+)[^;]*;.*?url\(\./(files/[^)]+)\).*?unicode-range: ([^;]+);", re.S

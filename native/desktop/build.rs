@@ -2,7 +2,7 @@ fn main() {
     println!("cargo:rerun-if-changed=build.rs");
 
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
-        let icon = "../../apps/desktop/build/icon.ico";
+        let icon = "assets/icon.ico";
         println!("cargo:rerun-if-changed={icon}");
         // GPUI loads the window icon from resource id 1.
         winresource::WindowsResource::new()

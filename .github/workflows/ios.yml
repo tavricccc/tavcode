@@ -17,7 +17,7 @@ on:
       - native/client-ui/**
       - native/ui-bundle/**
       - .github/workflows/ios.yml
-      - apps/desktop/build/icon.png
+      - native/desktop/assets/icon.png
 
 concurrency:
   group: ios-${{ github.ref }}

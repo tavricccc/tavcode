@@ -1,33 +1,18 @@
-// Writes assets/icons/<name>.svg for every lucide icon the web app imports, so both apps draw the same shapes.
-// Usage: node scripts/icons.mjs [extra-icon ...]
-import { readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { createRequire } from "node:module";
+// Adds Lucide icons to assets/icons, in the version the others come from.
+// Usage: node scripts/icons.mjs <icon-name> ...
+import { writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 
-const root = join(dirname(fileURLToPath(import.meta.url)), "../../..");
-const out = join(root, "native/client-ui/assets/icons");
-const icons = join(dirname(createRequire(join(root, "apps/web/package.json")).resolve("lucide-react/package.json")), "dist/esm/icons");
-const names = new Set(process.argv.slice(2));
-const walk = (dir) => readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(join(dir, e.name)) : [join(dir, e.name)]));
-const index = readFileSync(join(icons, "../lucide-react.js"), "utf8");
+const LUCIDE = "0.475.0";
+const out = join(dirname(fileURLToPath(import.meta.url)), "../../client-ui/assets/icons");
+const names = process.argv.slice(2);
+if (!names.length) throw new Error("Usage: node scripts/icons.mjs <icon-name> ...");
 
-for (const file of walk(join(root, "apps/web/src")).filter((f) => f.endsWith(".tsx"))) {
-  for (const [, list] of readFileSync(file, "utf8").matchAll(/import\s*\{([^}]*)\}\s*from\s*"lucide-react"/g)) {
-    for (const item of list.split(",")) {
-      const name = item.trim().split(/\s+as\s+/)[0];
-      if (!name || name.startsWith("type ")) continue;
-      const source = index.match(new RegExp(`\\bdefault as ${name}\\b[^}]*\\} from './icons/([\\w-]+)\\.js'`));
-      if (source) names.add(source[1]);
-      else if (name !== "LucideIcon") throw new Error(`No lucide source for ${name}`);
-    }
-  }
-}
-for (const name of names) {
-  const { __iconNode } = await import(pathToFileURL(join(icons, `${name}.js`)));
-  const body = __iconNode
-    .map(([tag, attrs]) => `<${tag} ${Object.entries(attrs).filter(([k]) => k !== "key").map(([k, v]) => `${k}="${v}"`).join(" ")}/>`)
-    .join("");
+await Promise.all(names.map(async (name) => {
+  const response = await fetch(`https://raw.githubusercontent.com/lucide-icons/lucide/${LUCIDE}/icons/${name}.svg`);
+  if (!response.ok) throw new Error(`No Lucide icon ${name} (${response.status})`);
+  const source = await response.text();
+  const body = [...source.slice(source.indexOf(">") + 1).matchAll(/<(\w+ [^>]*?)\s*\/>/g)].map(([, shape]) => `<${shape}/>`).join("");
   writeFileSync(join(out, `${name}.svg`), `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${body}</svg>\n`);
-}
-console.log([...names].sort().join(" "));
+}));

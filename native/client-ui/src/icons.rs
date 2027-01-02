@@ -90,7 +90,7 @@ pub fn driver_mark_image(driver: DriverKind, dark: bool) -> std::sync::Arc<gpui:
     use std::sync::LazyLock;
     macro_rules! mark {
         ($file:literal) => {
-            include_bytes!(concat!("../../../apps/web/src/marks/", $file)).to_vec()
+            include_bytes!(concat!("../assets/marks/", $file)).to_vec()
         };
     }
     fn svg(bytes: Vec<u8>) -> std::sync::Arc<gpui::Image> {

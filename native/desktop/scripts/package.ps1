@@ -1,7 +1,6 @@
 param(
     [string]$OutDir = "",
-    [switch]$RebuildDaemon,
-    [switch]$RebuildWeb
+    [switch]$RebuildDaemon
 )
 $ErrorActionPreference = "Stop"
 $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..\..")).Path
@@ -14,17 +13,15 @@ $RepoRootNorm = [System.IO.Path]::GetFullPath($RepoRoot).TrimEnd('\', '/')
 # Reject root, repo root, or source directories as OutDir
 $Forbidden = @(
     $RepoRootNorm,
-    (Join-Path $RepoRootNorm "apps"),
-    (Join-Path $RepoRootNorm "apps\web"),
-    (Join-Path $RepoRootNorm "apps\web\dist"),
-    (Join-Path $RepoRootNorm "apps\desktop"),
+    (Join-Path $RepoRootNorm "archived"),
     (Join-Path $RepoRootNorm "native"),
     (Join-Path $RepoRootNorm "native\client-core"),
     (Join-Path $RepoRootNorm "native\client-ui"),
     (Join-Path $RepoRootNorm "native\desktop"),
     (Join-Path $RepoRootNorm "native\desktop\src"),
     (Join-Path $RepoRootNorm "native\daemon"),
-    (Join-Path $RepoRootNorm "native\daemon\src")
+    (Join-Path $RepoRootNorm "native\daemon\src"),
+    (Join-Path $RepoRootNorm "native\web-dist")
 )
 foreach ($f in $Forbidden) {
     if ($OutDir.Equals($f, [System.StringComparison]::OrdinalIgnoreCase)) {
@@ -82,7 +79,7 @@ if ($env:TAVCODE_UI_SIGNING_KEY -and -not $HasUiKey) {
 }
 $UiCrate = Join-Path $RepoRootNorm "native\ui-bundle"
 $UiSource = Join-Path $UiCrate "bundle"
-$Version = (Get-Content (Join-Path $RepoRootNorm "apps\desktop\package.json") -Raw | ConvertFrom-Json).version
+$Version = & (Join-Path $PSScriptRoot "version.ps1")
 & cargo build --locked --release --manifest-path (Join-Path $UiCrate "Cargo.toml")
 if ($LASTEXITCODE -ne 0) { throw "cargo build failed for native/ui-bundle (exit code $LASTEXITCODE)" }
 $UiTool = Join-Path $UiCrate "target\release\tavcode-ui.exe"
@@ -115,32 +112,7 @@ if ($RebuildDaemon -or $DaemonStale) {
 
 try {
 
-# 2. Ensure fresh apps/web/dist (auto-build if missing, stale, or -RebuildWeb)
-$WebDistSrc = Join-Path $RepoRootNorm "apps\web\dist"
-$WebIndexSrc = Join-Path $WebDistSrc "index.html"
-$WebStale = Test-OutputStale $WebIndexSrc @(
-    (Join-Path $RepoRootNorm "apps\web\src"),
-    (Join-Path $RepoRootNorm "apps\web\public"),
-    (Join-Path $RepoRootNorm "apps\web\index.html"),
-    (Join-Path $RepoRootNorm "apps\web\package.json")
-)
-if ($RebuildWeb -or $WebStale) {
-    Write-Host "Building fresh apps/web production bundle..."
-    Push-Location $RepoRootNorm
-    try {
-        & npm run build --workspace=@tavcode/web
-        if ($LASTEXITCODE -ne 0) {
-            throw "Failed to build @tavcode/web (exit code $LASTEXITCODE)"
-        }
-    } finally {
-        Pop-Location
-    }
-}
-if (-not (Test-Path -LiteralPath $WebIndexSrc)) {
-    throw "Web dist missing after build: $WebIndexSrc"
-}
-
-# 3. Build native desktop release binary (fail fast on any error)
+# 2. Build native desktop release binary (fail fast on any error)
 & (Join-Path $PSScriptRoot "build.ps1")
 
 $DesktopExe = Join-Path $RepoRootNorm "native\desktop\target\release\tavcode.exe"
@@ -162,19 +134,20 @@ if (-not (Test-Path -LiteralPath $DaemonExe)) {
     throw "Native Rust daemon binary not found at $DaemonExe"
 }
 
-# 4. Assemble clean portable bundle directory with marker guard
+# 3. Assemble clean portable bundle directory with marker guard
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 Set-Content -LiteralPath $MarkerFile -Value "tavcode-native-bundle-v1" -Encoding ASCII
 
 Copy-Item -LiteralPath $DesktopExe -Destination (Join-Path $OutDir "tavcode.exe") -Force
 Copy-Item -LiteralPath $DaemonExe -Destination (Join-Path $OutDir "tavcode-daemon.exe") -Force
 
+# The web page is already built: its source in archived/ is frozen.
 $WebDistDest = Join-Path $OutDir "web-dist"
 Assert-NotReparsePoint $WebDistDest
 if (Test-Path -LiteralPath $WebDistDest) {
     Remove-Item -LiteralPath $WebDistDest -Recurse -Force
 }
-Copy-Item -LiteralPath $WebDistSrc -Destination $WebDistDest -Recurse -Force
+Copy-Item -LiteralPath (Join-Path $RepoRootNorm "native\web-dist") -Destination $WebDistDest -Recurse -Force
 
 $UiDist = Join-Path $OutDir "ui-dist"
 Assert-NotReparsePoint $UiDist
@@ -188,16 +161,16 @@ if ($HasUiKey) {
 }
 if ($LASTEXITCODE -ne 0) { throw "Failed to sign the interface bundle" }
 
-$IconPng = Join-Path $RepoRootNorm "apps\desktop\build\icon.png"
+$IconPng = Join-Path $RepoRootNorm "native\desktop\assets\icon.png"
 if (Test-Path -LiteralPath $IconPng) {
     Copy-Item -LiteralPath $IconPng -Destination (Join-Path $OutDir "icon.png") -Force
 }
-$IconIco = Join-Path $RepoRootNorm "apps\desktop\build\icon.ico"
+$IconIco = Join-Path $RepoRootNorm "native\desktop\assets\icon.ico"
 if (Test-Path -LiteralPath $IconIco) {
     Copy-Item -LiteralPath $IconIco -Destination (Join-Path $OutDir "icon.ico") -Force
 }
 
-# 5. Final completeness check
+# 4. Final completeness check
 foreach ($required in @(
     (Join-Path $OutDir "tavcode.exe"),
     (Join-Path $OutDir "tavcode-daemon.exe"),

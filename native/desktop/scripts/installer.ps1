@@ -8,10 +8,7 @@ if (!$UseExistingBundle) { & "$PSScriptRoot\package.ps1" }
 foreach ($file in '.tavcode-bundle','tavcode.exe','tavcode-daemon.exe','web-dist\index.html','web-dist\sw.js','ui-dist\manifest.json','icon.ico') {
     if (!(Test-Path -LiteralPath "$bundle\$file" -PathType Leaf)) { throw "Missing $file" }
 }
-$version = (Get-Content "$root\apps\desktop\package.json" -Raw | ConvertFrom-Json).version
-if (!(Select-String -Path "$root\native\desktop\Cargo.toml" -SimpleMatch "version = `"$version`"" -Quiet)) {
-    throw "Desktop and installer versions must match"
-}
+$version = & "$PSScriptRoot\version.ps1"
 $env:_LINK_ = '/DEBUG:NONE'
 & cargo build --locked --release --bin tavcode-setup --manifest-path "$root\native\desktop\Cargo.toml"
 if ($LASTEXITCODE) { throw 'Installer build failed' }

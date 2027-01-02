@@ -784,7 +784,7 @@ impl Tray for TrayController {
 }
 
 fn load_tray_icon() -> Result<tray_icon::Icon> {
-    const ICON: &[u8] = include_bytes!("../../../apps/desktop/build/icon.png");
+    const ICON: &[u8] = include_bytes!("../assets/icon.png");
     let rgba = image::load_from_memory(ICON)?
         .resize_exact(32, 32, image::imageops::FilterType::Lanczos3)
         .to_rgba8();

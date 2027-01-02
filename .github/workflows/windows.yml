@@ -18,9 +18,7 @@ on:
       - native/client-ui/**
       - native/ui-bundle/**
       - native/project_paths.rs
-      - apps/desktop/package.json
-      - apps/desktop/electron-builder.json
-      - apps/desktop/build/**
+      - native/web-dist/**
       - .github/workflows/windows.yml
 
 concurrency:
@@ -48,11 +46,6 @@ jobs:
           rustup toolchain install $env:RUST_VERSION --profile minimal
           rustup default $env:RUST_VERSION
 
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 24
-          cache: npm
-
       - name: Restore dependencies
         id: cache
         uses: actions/cache/restore@v6
@@ -66,18 +59,9 @@ jobs:
           key: windows-rust${{ env.RUST_VERSION }}-${{ hashFiles('native/desktop/Cargo.lock', 'native/daemon/Cargo.lock', 'native/ui-bundle/Cargo.lock') }}
           restore-keys: windows-rust${{ env.RUST_VERSION }}-
 
-      # The web page and the installer tools. The Electron program itself is not needed.
-      - name: Install packages
-        run: npm ci
-        env:
-          ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
-
-      - name: Build shared types
-        run: npm run build --workspace=@tavcode/shared
-
       # The restored programs may look newer than the sources.
       - name: Build
-        run: ./native/desktop/scripts/package.ps1 -RebuildDaemon -RebuildWeb
+        run: ./native/desktop/scripts/package.ps1 -RebuildDaemon
 
       - name: Pack installer
         run: ./native/desktop/scripts/installer.ps1 -UseExistingBundle

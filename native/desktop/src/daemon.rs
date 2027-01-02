@@ -84,7 +84,7 @@ pub fn resolve_daemon_launch() -> Option<DaemonLaunchSpec> {
 /// Locate the `web-dist` directory containing `index.html` for mobile/web UI serving:
 /// 1. `<desktop_exe_dir>/web-dist` (portable bundle layout)
 /// 2. `<daemon_bin_dir>/web-dist`
-/// 3. Repo checkout `apps/web/dist`
+/// 3. Repo checkout `native/web-dist`
 pub fn resolve_web_dist_dir(daemon_bin: &Path) -> Option<PathBuf> {
     let mut candidates: Vec<PathBuf> = Vec::new();
     if let Ok(exe) = std::env::current_exe() {
@@ -96,13 +96,13 @@ pub fn resolve_web_dist_dir(daemon_bin: &Path) -> Option<PathBuf> {
         candidates.push(dir.join("web-dist"));
     }
     if let Ok(cwd) = std::env::current_dir() {
-        candidates.push(cwd.join("apps").join("web").join("dist"));
+        candidates.push(cwd.join("native").join("web-dist"));
     }
     if let Ok(exe) = std::env::current_exe() {
         let mut cur = exe.parent();
         for _ in 0..5 {
             if let Some(d) = cur {
-                candidates.push(d.join("apps").join("web").join("dist"));
+                candidates.push(d.join("native").join("web-dist"));
                 cur = d.parent();
             } else {
                 break;

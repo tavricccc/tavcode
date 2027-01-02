@@ -17,7 +17,7 @@ case "$kind" in
 esac
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
-desktop="$root/../../apps/desktop"
+desktop="$root/../desktop"
 output="$root/build/$kind"
 app="$output/tavcode.app"
 assets="$output/Assets.xcassets"
@@ -31,8 +31,8 @@ cp "target/$target/$profile/tavcode-ios" "$app/tavcode-ios"
 cp app/Info.plist "$app/Info.plist"
 
 # Icons and launch screen
-swift scripts/icon.swift "$desktop/build/icon.png" "$assets/AppIcon.appiconset/icon.png"
-sips --resampleHeightWidth 288 288 "$desktop/build/icon.png" --out "$assets/LaunchLogo.imageset/logo.png" >/dev/null
+swift scripts/icon.swift "$desktop/assets/icon.png" "$assets/AppIcon.appiconset/icon.png"
+sips --resampleHeightWidth 288 288 "$desktop/assets/icon.png" --out "$assets/LaunchLogo.imageset/logo.png" >/dev/null
 cp app/AppIcon.json "$assets/AppIcon.appiconset/Contents.json"
 cp app/LaunchLogo.json "$assets/LaunchLogo.imageset/Contents.json"
 cp app/LaunchBackground.json "$assets/LaunchBackground.colorset/Contents.json"
@@ -42,7 +42,8 @@ xcrun actool "$assets" --compile "$app" --platform "$sdk" \
     --output-partial-info-plist "$output/icons.plist" --output-format human-readable-text
 
 plist() { /usr/libexec/PlistBuddy -c "$1" "$app/Info.plist"; }
-version="$(plutil -extract version raw -o - "$desktop/package.json")"
+version="$(sed -n 's/^version = "\(.*\)"$/\1/p' "$desktop/Cargo.toml" | head -n 1)"
+[[ -n "$version" ]] || { echo "No version in $desktop/Cargo.toml" >&2; exit 1; }
 plist "Merge $output/icons.plist"
 plist "Set :CFBundleShortVersionString $version"
 plist "Set :CFBundleVersion ${BUILD_NUMBER:-1}"
