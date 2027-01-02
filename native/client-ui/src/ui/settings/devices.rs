@@ -769,6 +769,7 @@ pub(crate) fn set_up_tunnel_with_ai(app: &mut TavcodeApp, cx: &mut Context<Tavco
             // It belongs to no project, so it runs in the home folder.
             let home = api.browse_dirs("", false, None).await?;
             api.create_thread(&CreateThreadInput {
+                id: None,
                 auto_pull: Some(auto_pull),
                 environment_id: Some(device),
                 project_id: None,

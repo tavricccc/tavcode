@@ -387,6 +387,7 @@ impl TavcodeApp {
                 return;
             }
             let input = SendMessageInput {
+                id: None,
                 content,
                 expected_selection: Some(ExpectedSelection {
                     provider_instance_id: thread.provider_instance_id.clone(),
@@ -452,6 +453,7 @@ impl TavcodeApp {
             if let Some(resume_at) = standby_reset {
                 let title: String = content.trim().chars().take(60).collect();
                 let input = CreateThreadInput {
+                    id: None,
                     auto_pull: Some(self.modal_state.auto_pull),
                     environment_id: env_id,
                     project_id: None,
@@ -510,6 +512,7 @@ impl TavcodeApp {
                 return;
             }
             let input = CreateThreadInput {
+                id: None,
                 auto_pull: Some(self.modal_state.auto_pull),
                 environment_id: env_id,
                 project_id: None,

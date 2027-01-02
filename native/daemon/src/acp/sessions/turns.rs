@@ -41,6 +41,10 @@ impl SessionManager {
             }
         }
 
+        if input.id.as_deref().is_some_and(|id| !crate::protocol::is_event_id(id)) {
+            return Err("訊息編號格式不符".to_string());
+        }
+
         // Apply optional inline selection overrides
         if input.provider_instance_id.is_some()
             || input.model.is_some()
@@ -68,6 +72,11 @@ impl SessionManager {
             let steer = input.mode.as_deref() == Some("steer");
             let sessions = if steer { Some(self.sessions.lock().await) } else { None };
             let mut active = self.active_turns.lock();
+            // A client that lost the reply sends the same message again.
+            if let Some(event) = input.id.as_deref().and_then(|id| self.store.get_message_file_event(thread_id, id)) {
+                let queued = event.payload["pending"].as_bool().unwrap_or(false);
+                return Ok(SendMessageResult { thread, event, queued });
+            }
             let busy = !active.insert(thread_id.to_string());
             if busy && scheduled.is_some() {
                 return Err("對話仍在執行，排程已保留".into());
@@ -78,7 +87,7 @@ impl SessionManager {
             if let Some(src) = source {
                 payload["source"] = json!(src);
             }
-            let event = self.store.append_event(thread_id, "user_message", payload, None);
+            let event = self.store.append_event(thread_id, "user_message", payload, input.id.clone());
             self.emit_thread_event(event.clone());
             if busy {
                 let mut queues = self.queued_messages.lock();

@@ -386,6 +386,7 @@ impl McpServer {
             .send_message(
                 tid,
                 SendMessageInput {
+                    id: None,
                     content: msg.to_string(),
                     expected_selection: None,
                     attachments: None,
@@ -458,6 +459,7 @@ impl McpServer {
         let created = self
             .sessions
             .create_thread(CreateThreadInput {
+                id: None,
                 environment_id: None,
                 project_id: caller_thread.as_ref().and_then(|c| c.project_id.clone()),
                 parent_thread_id: None,

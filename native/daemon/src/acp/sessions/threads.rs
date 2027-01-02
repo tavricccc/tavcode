@@ -16,6 +16,14 @@ impl SessionManager {
             let device = self.store.get_app_settings().environment_name;
             return Err(format!("「{device}」上沒有這個資料夾：{cwd}"));
         }
+        if let Some(id) = &input.id {
+            if !crate::protocol::is_thread_id(id) {
+                return Err("對話編號格式不符".to_string());
+            }
+            if let Some(existing) = self.store.get_thread(id) {
+                return Ok(existing);
+            }
+        }
         let instance = self
             .instances
             .get(&input.provider_instance_id)
@@ -45,7 +53,10 @@ impl SessionManager {
             }
         }
 
-        let temp_id = crate::protocol::make_short_thread_id();
+        let temp_id = match input.id {
+            Some(id) => id,
+            None => crate::protocol::make_short_thread_id(),
+        };
         if input.isolation.as_deref() == Some("worktree") {
             let (wt, br) = self
                 .git
@@ -112,6 +123,7 @@ impl SessionManager {
                 .send_message(
                     &thread.id,
                     SendMessageInput {
+                        id: None,
                         content: prompt,
                         expected_selection: None,
                         attachments: input.attachments,

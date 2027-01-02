@@ -130,6 +130,7 @@ async fn rest_api_bootstrap_threads_and_files_roundtrip() {
         .send_message(
             "thr_1",
             &SendMessageInput {
+                id: None,
                 content: "hello".to_string(),
                 expected_selection: None,
                 attachments: None,

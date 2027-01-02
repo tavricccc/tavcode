@@ -877,6 +877,9 @@ pub struct RedeemedPairing {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CreateThreadInput {
+    /// Chosen by the client so it can show the conversation before the reply arrives.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub environment_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -915,6 +918,9 @@ pub struct ExpectedSelection {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SendMessageInput {
+    /// Chosen by the client. Sending the same id twice sends the message once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
     pub content: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub expected_selection: Option<ExpectedSelection>,
