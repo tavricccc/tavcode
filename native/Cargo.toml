@@ -4,7 +4,7 @@ members = ["client-core", "client-ui", "daemon", "design", "desktop", "ios", "io
 
 # The version of every program: the installer, the iOS app and the background service.
 [workspace.package]
-version = "0.7.0"
+version = "0.7.1"
 edition = "2024"
 license = "AGPL-3.0-or-later"
 
