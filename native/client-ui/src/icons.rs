@@ -35,28 +35,44 @@ fn file_icons_exist() {
     assert_eq!(file_icon("Makefile"), "file");
 }
 
-/// The original multi-colour provider logos. OpenAI's is black, so dark mode uses a white copy.
+/// Provider logos. Monochrome marks use `currentColor`, so dark mode swaps in `#fff`.
 pub fn driver_mark_image(driver: DriverKind, dark: bool) -> std::sync::Arc<gpui::Image> {
     use std::sync::LazyLock;
     macro_rules! mark {
         ($file:literal) => {
-            include_bytes!(concat!("../assets/marks/", $file)).to_vec()
+            include_bytes!(concat!("../assets/marks/", $file))
         };
     }
     fn svg(bytes: Vec<u8>) -> std::sync::Arc<gpui::Image> {
         std::sync::Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Svg, bytes))
     }
-    static CLAUDE: LazyLock<std::sync::Arc<gpui::Image>> = LazyLock::new(|| svg(mark!("claude-color.svg")));
-    static ANTIGRAVITY: LazyLock<std::sync::Arc<gpui::Image>> = LazyLock::new(|| svg(mark!("antigravity-color.svg")));
-    static OPENAI: LazyLock<std::sync::Arc<gpui::Image>> = LazyLock::new(|| svg(mark!("openai.svg")));
-    static OPENAI_DARK: LazyLock<std::sync::Arc<gpui::Image>> = LazyLock::new(|| {
-        svg(String::from_utf8_lossy(&mark!("openai.svg")).replace("currentColor", "#fff").into_bytes())
-    });
-    match (driver, dark) {
-        (DriverKind::Claude, _) => CLAUDE.clone(),
-        (DriverKind::Antigravity, _) => ANTIGRAVITY.clone(),
-        (DriverKind::Codex, false) => OPENAI.clone(),
-        (DriverKind::Codex, true) => OPENAI_DARK.clone(),
+    fn mono_pair(bytes: &[u8]) -> [std::sync::Arc<gpui::Image>; 2] {
+        [
+            svg(bytes.to_vec()),
+            svg(String::from_utf8_lossy(bytes).replace("currentColor", "#fff").into_bytes()),
+        ]
+    }
+    static CLAUDE: LazyLock<std::sync::Arc<gpui::Image>> =
+        LazyLock::new(|| svg(mark!("claude-color.svg").to_vec()));
+    static ANTIGRAVITY: LazyLock<std::sync::Arc<gpui::Image>> =
+        LazyLock::new(|| svg(mark!("antigravity-color.svg").to_vec()));
+    static OPENAI: LazyLock<[std::sync::Arc<gpui::Image>; 2]> =
+        LazyLock::new(|| mono_pair(mark!("openai.svg")));
+    static OPENCODE: LazyLock<[std::sync::Arc<gpui::Image>; 2]> =
+        LazyLock::new(|| mono_pair(mark!("opencode.svg")));
+    static PI: LazyLock<[std::sync::Arc<gpui::Image>; 2]> =
+        LazyLock::new(|| mono_pair(mark!("pi.svg")));
+    static GROK: LazyLock<[std::sync::Arc<gpui::Image>; 2]> =
+        LazyLock::new(|| mono_pair(mark!("grok.svg")));
+
+    let idx = usize::from(dark);
+    match driver {
+        DriverKind::Claude => CLAUDE.clone(),
+        DriverKind::Antigravity => ANTIGRAVITY.clone(),
+        DriverKind::Codex => OPENAI[idx].clone(),
+        DriverKind::Opencode => OPENCODE[idx].clone(),
+        DriverKind::Pi => PI[idx].clone(),
+        DriverKind::Grok => GROK[idx].clone(),
     }
 }
 
