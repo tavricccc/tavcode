@@ -81,15 +81,14 @@ pub const TAB_UI: TextStyle = opencode_ui::style::UI.features("\"tnum\"");
 
 pub const TERM_FONT: Knob = Knob::choice(
     "Terminal font",
-    &["Commit Mono", "IBM Plex Mono", "SF Mono", "OpenMono"],
-    3,
+    &["JetBrains Mono", "IBM Plex Mono", "SF Mono"],
+    0,
 )
 .about("Monospace font family in the terminal")
 .hints(&[
-    "Kit's Ghostty Commit Mono face",
-    "System IBM Plex Mono face (falls back to OpenMono)",
+    "Bundled JetBrains Mono with Nerd Fonts icons",
+    "System IBM Plex Mono face (falls back to JetBrains Mono)",
     "macOS SF Mono system face",
-    "Desktop's bundled OpenMono with Nerd Fonts icons",
 ]);
 
 pub const TERM_SIZE: Knob = Knob::new("Font size", 11.0, 18.0, 14.0)

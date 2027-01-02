@@ -43,10 +43,9 @@ pub fn terminal_font_style(knobs: &Knobs) -> (u8, TextStyle) {
     let family = match choice {
         _ if custom.is_some() => Family::Named(custom.unwrap_or_default()),
         // By name, so the code font (the mono slot) doesn't change the terminal's.
-        1 => Family::Named("IBM Plex Mono, OpenMono, OpenMono Icons"),
+        1 => Family::Named("IBM Plex Mono, JetBrains Mono, OpenMono Icons"),
         2 => Family::SystemMono,
-        3 => Family::Named("OpenMono, OpenMono Icons"),
-        _ => Family::Named("CommitMono, OpenMono, OpenMono Icons"),
+        _ => Family::Named("JetBrains Mono, OpenMono Icons"),
     };
     let mut st = TextStyle::new(size, 400.0).lh(lh);
     st.family = family;
@@ -109,14 +108,7 @@ fn measure(choice: u8, style: TextStyle, scale: f32) -> MetricVal {
     let advance = rune::text::advance("MMMMMMMMMM", style) / 10.0;
     let advance = if advance > 1.0 { advance } else { (style.size * 0.6).max(6.0) };
     let cw = (advance * scale).round().max(1.0) / scale;
-    // OpenMono's font box (hhea 965 up, 220 down at 1000 UPM, `opencode#64797`), each side
-    // rounded as the canvas reports it; another face keeps its line height.
-    let ch = if choice == 3 {
-        let px = style.size * scale;
-        ((px * 0.965).round() + (px * 0.22).round()).max(1.0) / scale
-    } else {
-        style.line_px().max(style.size.ceil() + 2.0)
-    };
+    let ch = style.line_px().max(style.size.ceil() + 2.0);
     let m = (cw, ch, advance);
     METRIC_CACHE
         .try_with(|c| {

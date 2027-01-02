@@ -212,7 +212,7 @@ impl Default for Settings {
             screen_reader: ScreenReaderMode::default(),
             text_renderer: TextRenderer::default(),
             renderer: Renderer::default(),
-            terminal_font: 3,
+            terminal_font: 0,
             ui_font: 0,
             code_font: 0,
             ui_font_name: String::new(),
@@ -350,10 +350,16 @@ impl Settings {
 
     pub fn from_json(v: &Value) -> Settings {
         let d = Settings::default();
-        let ui_font = v["uiFont"].as_str();
-        // Previous versions wrote the old default names into `settings.json` even when
-        // untouched; migrate them to the new default OpenMono (`opencode#64797`).
-        let code_font = v["codeFont"].as_str().filter(|&s| s != "IBM Plex Mono");
+        // Previous versions wrote the old bundled default names into `settings.json` even when
+        // untouched; migrate them to the new defaults (SweiInter and JetBrains Mono).
+        let ui_font = v["uiFont"]
+            .as_str()
+            .filter(|s| !matches_font_name(s, "Inter") && !matches_font_name(s, "OpenMono") && !matches_font_name(s, "Commit Mono"));
+        let code_font = v["codeFont"].as_str().filter(|s| {
+            !matches_font_name(s, "IBM Plex Mono")
+                && !matches_font_name(s, "OpenMono")
+                && !matches_font_name(s, "Commit Mono")
+        });
         let strings = |val: &Value| -> Vec<String> { val.as_array().map(|a| a.iter().filter_map(|m| m.as_str().map(str::to_owned)).collect()).unwrap_or_default() };
         Settings {
             show_agent: v["showAgentPicker"].as_bool().unwrap_or(true),
@@ -368,12 +374,23 @@ impl Settings {
             screen_reader: ScreenReaderMode::parse(v["screenReader"].as_str()),
             text_renderer: TextRenderer::parse(v["textRenderer"].as_str()),
             renderer: Renderer::parse(v["renderer"].as_str()),
-            terminal_font: v["terminalFont"].as_u64().map_or(3, |i| (i as usize).min(TERMINAL_FONTS.len() - 1)),
+            terminal_font: v["terminalFont"]
+                .as_u64()
+                .map_or(0, |i| if (i as usize) < TERMINAL_FONTS.len() { i as usize } else { 0 }),
             ui_font: font_index(&UI_FONTS, ui_font),
             code_font: font_index(&CODE_FONTS, code_font),
             ui_font_name: custom_name(&UI_FONTS, ui_font),
             code_font_name: custom_name(&CODE_FONTS, code_font),
-            terminal_font_name: v["terminalFontName"].as_str().map(str::trim).filter(|&s| s != "JetBrainsMono Nerd Font Mono").unwrap_or("").to_owned(),
+            terminal_font_name: v["terminalFontName"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| {
+                    *s != "JetBrainsMono Nerd Font Mono"
+                        && !matches_font_name(s, "OpenMono")
+                        && !matches_font_name(s, "Commit Mono")
+                })
+                .unwrap_or("")
+                .to_owned(),
             record_glitches: v["developer"]["rewind"].as_bool().unwrap_or(d.record_glitches),
             shared_side_panel: v["sharedSidePanel"].as_bool().unwrap_or(false),
             smooth_timeline: v["smoothTimelineV2"].as_bool(),

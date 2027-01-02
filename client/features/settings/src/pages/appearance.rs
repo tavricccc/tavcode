@@ -20,11 +20,10 @@ use crate::types::{
 };
 use crate::{Settings, TitlebarPosition, list, setting, setting_with};
 
-/// Desktop's defaults, shown as each field's placeholder (`sansDefault`, `monoDefault`,
-/// `terminalDefault`, `packages/app/src/settings/model.tsx:41-45`, `opencode#64797`).
-const UI_DEFAULT: &str = "Inter";
-const CODE_DEFAULT: &str = "OpenMono";
-const TERMINAL_DEFAULT: &str = "OpenMono";
+/// Bundled defaults, shown as each field's placeholder.
+const UI_DEFAULT: &str = "SweiInter";
+const CODE_DEFAULT: &str = "JetBrains Mono";
+const TERMINAL_DEFAULT: &str = "JetBrains Mono";
 
 fn terminal_preview_family(st: &Settings) -> Family {
     let custom = st.terminal_font_name.trim();
@@ -34,8 +33,7 @@ fn terminal_preview_family(st: &Settings) -> Family {
         );
     }
     match st.terminal_font {
-        0 => Family::Named("CommitMono, OpenMono, OpenMono Icons"),
-        1 => Family::Named("IBM Plex Mono, OpenMono, OpenMono Icons"),
+        1 => Family::Named("IBM Plex Mono, JetBrains Mono, OpenMono Icons"),
         2 => Family::SystemMono,
         _ => Family::Named(TERMINAL_FALLBACK),
     }
@@ -103,7 +101,7 @@ impl Fields {
         Fields {
             ui: named(&s.ui_font_name, UI_FONTS[s.ui_font.min(UI_FONTS.len() - 1)].name, s.ui_font == 0),
             code: named(&s.code_font_name, CODE_FONTS[s.code_font.min(CODE_FONTS.len() - 1)].name, s.code_font == 0),
-            terminal: named(&s.terminal_font_name, TERMINAL_FONTS[s.terminal_font.min(TERMINAL_FONTS.len() - 1)], s.terminal_font == 3),
+            terminal: named(&s.terminal_font_name, TERMINAL_FONTS[s.terminal_font.min(TERMINAL_FONTS.len() - 1)], s.terminal_font == 0),
             terminal_edit: TerminalFontEdit::Synced,
         }
     }
@@ -136,14 +134,14 @@ fn code_changed(s: &mut dyn SettingsHost, tx: &mut Tx) {
 
 fn terminal_target(typed: &str) -> (usize, &str) {
     let found = if typed.is_empty() {
-        Some(3)
+        Some(0)
     } else {
         find(&TERMINAL_FONTS, typed)
-            .or_else(|| find(&[TERMINAL_DEFAULT, "CommitMono"], typed).map(|i| [3, 0][i]))
+            .or_else(|| find(&[TERMINAL_DEFAULT, "JetBrainsMono"], typed).map(|_| 0))
     };
     match found {
         Some(i) => (i, ""),
-        None => (3, typed),
+        None => (0, typed),
     }
 }
 

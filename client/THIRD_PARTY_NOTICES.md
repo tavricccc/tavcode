@@ -8,11 +8,18 @@ OpenCode (Rune) incorporates the third-party software, fonts, dictionaries, and 
 
 Standalone license files also ship alongside the font assets in `apps/desktop/assets/fonts/` (and `fonts/` in browser builds). The full SIL Open Font License, Version 1.1 text appears in [Section 2](#sil-open-font-license-version-11).
 
-- **Inter** (`https://github.com/rsms/inter`) — SIL Open Font License 1.1
-  - `apps/desktop/assets/fonts/Inter-LICENSE.txt`
+- **SweiInter** — SIL Open Font License 1.1
+  - The UI font, combining Inter with CJK glyphs from Swei Sans (modified Source Han Sans).
+  - `apps/desktop/assets/fonts/SweiInter-OFL.txt`
   - `Copyright (c) 2016 The Inter Project Authors (https://github.com/rsms/inter)`
-- **OpenMono** — SIL Open Font License 1.1
-  - The code and terminal font. It is built on Iosevka.
+  - `Copyright 2014-2025 Adobe (http://www.adobe.com/), with Reserved Font Name 'Source'.`
+  - `CJK glyphs from Swei Sans by max32002 (https://github.com/max32002/swei-sans).`
+- **JetBrains Mono** (`https://github.com/JetBrains/JetBrainsMono`) — SIL Open Font License 1.1
+  - The code and terminal font.
+  - `apps/desktop/assets/fonts/JetBrainsMono-OFL.txt`
+  - `Copyright 2020 The JetBrains Mono Project Authors (https://github.com/JetBrains/JetBrainsMono)`
+- **OpenMono Icons** — SIL Open Font License 1.1
+  - The terminal Nerd Fonts PUA icon fallback (`OpenMono-Icons.ttf`), built on Iosevka.
   - `apps/desktop/assets/fonts/OpenMono-OFL.txt`
   - `Copyright (c) 2015-2026, Renzhi Li (aka. Belleve Invis, belleve@typeof.net)`
   - `Copyright (c) 2025, Ahmed Hatem (https://github.com/ahatem).`
@@ -42,9 +49,6 @@ Standalone license files also ship alongside the font assets in `apps/desktop/as
   - The Codicons and Font Awesome icons are licensed under Creative Commons Attribution 4.0 International.
   - The logos in Font Logos are trademarks of their owners.
   - The license files of Codicons, Font Logos, Material Design Icons and Weather Icons have no copyright line.
-- **CommitMono** (`https://github.com/eigilnikolajsen/commit-mono`) — SIL Open Font License 1.1
-  - `apps/desktop/assets/fonts/CommitMono-LICENSE.txt`
-  - `Copyright (c) 2023 Eigil Nikolajsen (eigi0088@gmail.com)`
 
 ### Nerd Fonts Icon Set Licenses
 

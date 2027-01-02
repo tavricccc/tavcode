@@ -373,8 +373,8 @@ impl TextRenderer {
     }
 }
 
-/// The Terminal font knob's choices, which the setting picks (Desktop's default OpenMono at index 3, `opencode#64797`).
-pub const TERMINAL_FONTS: [&str; 4] = ["Commit Mono", "IBM Plex Mono", "SF Mono", "OpenMono"];
+/// The Terminal font knob's choices, which the setting picks (default JetBrains Mono at index 0).
+pub const TERMINAL_FONTS: [&str; 3] = ["JetBrains Mono", "IBM Plex Mono", "SF Mono"];
 
 /// A font a row offers: its name, and the family list behind Rune's sans or mono slot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -387,19 +387,17 @@ const fn font(name: &'static str, family: &'static str) -> Font {
     Font { name, family }
 }
 
-/// The UI font row's choices, Desktop's default (Inter) first.
-pub const UI_FONTS: [Font; 4] = [
-    font("Inter", "Inter"),
-    font("SF Pro", "System Font, Inter"),
-    font("OpenMono", "OpenMono, Inter"),
-    font("Commit Mono", "CommitMono, Inter"),
+/// The UI font row's choices, default (SweiInter) first.
+pub const UI_FONTS: [Font; 3] = [
+    font("SweiInter", "SweiInter"),
+    font("SF Pro", "System Font, SweiInter"),
+    font("JetBrains Mono", "JetBrains Mono, SweiInter"),
 ];
 
-/// The code font row's choices, Desktop's default (OpenMono, `opencode#64797`) first.
-pub const CODE_FONTS: [Font; 3] = [
-    font("OpenMono", "OpenMono, OpenMono Icons"),
-    font("Commit Mono", "CommitMono, OpenMono, OpenMono Icons"),
-    font("SF Mono", "ui-monospace, OpenMono, OpenMono Icons"),
+/// The code font row's choices, default (JetBrains Mono) first.
+pub const CODE_FONTS: [Font; 2] = [
+    font("JetBrains Mono", "JetBrains Mono, OpenMono Icons"),
+    font("SF Mono", "ui-monospace, JetBrains Mono, OpenMono Icons"),
 ];
 
 /// Internal synthetic family name Rune registers on `wasm32` for browser-drawn fallback runs.

@@ -345,7 +345,6 @@ pub(crate) fn set(host: &mut dyn AppearanceHost, changes: &[Change<'_>], tx: &mu
         }
     }
     if checkpointed {
-        super::super::fonts::ensure_for_knobs(host.knobs_untracked(), Some(tx));
         finish(host);
     }
     json!({ "applied": applied, "errors": errors })
