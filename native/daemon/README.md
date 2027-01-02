@@ -14,7 +14,7 @@ Native Rust implementation of the `tavcode` non-UI core: HTTP/WebSocket daemon, 
   - `TAVCODE_DAEMON_PORT` / `TAVCODE_PORT` / `PORT` (defaults to `4380`)
   - `TAVCODE_WEB_DIST_DIR` (optional static PWA assets directory)
   - `TAVCODE_VAPID_SUBJECT` (optional VAPID subject override)
-- **Verified against existing schema & protocol** (via isolated integration tests, local mock ACP/Chromium E2E tests, and cross-daemon benchmark):
+- **Verified against existing schema & protocol** (via isolated integration tests and local mock ACP/Chromium E2E tests):
   - SQLite WAL schema interoperability with databases created by `archived/apps/daemon`
   - REST & WebSocket protocol (`/api/health`, `/api/bootstrap`, `/api/threads/*`, `/api/threads/:id/entry`, `/api/threads/:id/messages/:eventId/entry`, `/api/threads/:id/file/raw`, `/api/threads/:id/messages/:eventId/file`, `/api/push*`, `/api/peers*`, `/api/themes*`, `/api/settings`, `/api/maintenance/*`, `/ws`)
   - ACP session lifecycle: streaming deltas, live model/thinking/mode reconfiguration, image/audio/text/file attachments, approval & form elicitation, clean mid-turn stop, subagent parent notifications (`subagent_completed`), and safe managed worktree cleanup (no `--force`, preserves dirty/unmerged/shared/unmanaged worktrees)
@@ -52,9 +52,6 @@ cargo test --offline --manifest-path native/daemon/Cargo.toml
 
 # Build optimized release binary
 cargo build --release --offline --manifest-path native/daemon/Cargo.toml
-
-# Run head-to-head benchmark against the Node.js daemon (isolated temp data)
-node native/daemon/benches/compare.mjs
 ```
 
 ## Native device groups

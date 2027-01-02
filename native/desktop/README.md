@@ -14,10 +14,6 @@
 
 安裝檔的 `--verify` 會檢查內嵌檔案，`--preview ready|working|waiting|failed|uninstall` 只顯示該狀態的畫面，都不執行安裝。修改安裝畫面的文字後，要執行 `uv run --with fonttools native/desktop/scripts/build_setup_fonts.py` 更新內嵌字型。`scripts/test-installer.ps1` 會實際安裝、更新與解除安裝，只在 GitHub Actions 執行。
 
-使用 PowerShell 7 執行 `./native/desktop/scripts/test-update-close.ps1 -CheckIdleTimer` 會啟動隔離的程式副本和模擬代理，測試核准等待、閒置釋放、接續對話與系統匣退出。
-
-在本機使用 `./native/desktop/scripts/update-running-native.ps1` 可套用已建好的原生可攜版。更新程式會確認連接埠由這份安裝的背景服務使用，等所有對話閒置，再請背景服務檢查待寫入資料並安全停止。若還原失敗，備份位置會記在 `%LOCALAPPDATA%\tavcode-native-update.log`。
-
 ## 對話操作
 
 - 「即時引導」會使用代理在連線時宣告的 `_session/steering` 能力。代理不支援或要求新回合時，引導訊息依送出順序排在一般排隊訊息前。按停止才會主動取消當前工作。
@@ -58,7 +54,6 @@
   - `build.ps1` — 建置精簡 Release 版 `tavcode.exe` 和安裝程式。
   - `package.ps1` — 組合獨立可攜目錄（`tavcode.exe` + 同目錄 `tavcode-daemon.exe` + 圖示）。
   - `run.ps1` — 啟動本機桌面程式（支援隔離測試參數）。
-  - `benchmark.ps1` / `electron_bench.cjs` — 可重現的隔離效能基準腳本（複製執行檔至暫存目錄避開檔案鎖、啟動隔離 `tavcode-daemon.exe` 與隨機 loopback 埠、交替量測 GPUI 與隔離 Electron 5 輪中位數）。
 
 ## 建置與測試
 
@@ -78,21 +73,7 @@ cargo test --manifest-path native/desktop/Cargo.toml
 ./native/desktop/scripts/run.ps1
 # 隔離測試範例：
 ./native/desktop/scripts/run.ps1 -Port 4588 -DataDir "$env:TEMP\tavcode-isolated" -Isolated
-
-# 5. 可重現隔離效能基準（GPUI vs 隔離 Electron，同原生 Rust daemon + 10 筆對話）
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File ./native/desktop/scripts/benchmark.ps1 -Runs 5
 ```
-
-## 實測效能基準（Windows 11，5 輪中位數，同隔離原生 Rust daemon + 10 筆對話）
-
-條件：外部起程（`Process.Start`）至首幀繪出對話清單（GPUI `window.on_next_frame` vs Electron `requestAnimationFrame × 2` after `[data-thread-item]`），無額外加罰、不含截圖延遲。
-
-| 指標 | 原生 Rust + GPUI | 隔離 Electron | 倍率 |
-| :--- | ---: | ---: | ---: |
-| 外部起程 → 首幀繪出（中位數） | **124.99 ms**（優化前 157.02 ms） | 747.40 ms | **5.98x** |
-| 行程內部 → 首幀繪出（中位數） | **97.99 ms**（Tokio 0.12 ms / D3D11 視窗 91.60 ms / 並行 bootstrap 91.71 ms） | 682.33 ms | **6.96x** |
-| 工作集記憶體 RSS（中位數） | **65.1 MB**（1 程序） | 374.2 MB（4 程序） | **5.75x** |
-| 執行檔體積 | **22.23 MB** | 239.30 MB | **10.76x** |
 
 ## 環境變數
 
@@ -101,13 +82,9 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File ./native/desktop/scripts
 - `TAVCODE_WEB_DIST_DIR` — 明確覆寫背景服務供應網頁／手機端 UI 的靜態目錄；未設定時桌面拉起 `tavcode-daemon.exe` 會自動偵測同目錄 `web-dist/` 或工作區 `native/web-dist/`。
 - `TAVCODE_NO_DAEMON_SPAWN=1` — 不自動拉起背景服務（僅連線既有服務）。
 - `TAVCODE_DATA_DIR` / `TAVCODE_DESKTOP_DATA_DIR` — 分別覆寫背景服務資料庫與桌面視窗狀態／PID 目錄（`run.ps1 -DataDir` 會同時隔離兩者）。
-- `TAVCODE_ISOLATED=1` — 停用單一實例鎖與系統列（供自動化測試與效能基準量測使用）。
+- `TAVCODE_ISOLATED=1` — 停用單一實例鎖與系統列（供自動化測試使用）。
 
 ## 已知限制與邊界說明
 
 1. **自訂 T3 Theme CSS**：原生 GPUI 非 DOM 環境，已支援從 daemon 載入與匯入 T3 Theme JSON v1、顏色 token、深淺色與 `--round` 圓角倍數，但不執行任意 DOM/CSS 選擇器規則。
 2. Windows 使用系統介面字型和中文字型，程式碼沿用 JetBrains Mono。裝飾動畫共用每秒 20 格的更新節奏，視窗不可見時暫停。
-
-### 量測桌面資源
-
-使用 PowerShell 7 執行 `./native/desktop/scripts/benchmark.ps1 -NativeIdleSeconds 8 -Runs 3`，加上 `-WithActiveAgent` 可測量模擬代理等待回覆的畫面。用 `-NativeBinary` 指定比較版本。每次以全新目錄建立 10 個對話，預熱 2 秒，回報工作集、私用記憶體、CPU 和 GPU 3D 引擎每秒使用的毫秒數。只計算桌面主程序，不含背景服務或代理。

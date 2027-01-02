@@ -14,7 +14,7 @@
 - 使用者沒有明確要求時，不要改 Electron 版和網頁版：不加功能、不修錯、不調介面、不補齊原生版的新功能。
 - 使用者看得到的改動要同時考慮原生桌面版和 iPhone、iPad 版。只做一邊時，在回報中說明。
 - `archived` 保留，不刪除。它是獨立的 npm 專案，指令都在 `archived/` 裡執行。
-- `native` 不能讀取 `archived` 的檔案，需要的東西複製到 `native`。只有和 Electron 版比較效能、畫面的腳本例外。
+- `native` 不能讀取 `archived` 的檔案，需要的東西複製到 `native`。
 - 明確要求修改網頁版時，改完 `archived/apps/web` 並推送，再用 `Archived web and Electron` 流程產生的 `web-dist` 取代 `native/web-dist`。只改其中一邊，安裝檔裡的網頁不會更新。
 - `client-core` 和 `client-ui` 要能為 iOS 編譯。只有桌面能用的套件放在 `native/desktop`，介面要用到時先在 `platform` 加方法。
 - 網頁版接的是原生背景服務。新的 API 寫在 `native/daemon`，改動既有 API 時不要讓網頁版壞掉。
