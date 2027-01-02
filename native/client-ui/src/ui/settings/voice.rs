@@ -1,4 +1,4 @@
-//! Voice input settings section — exact parity with `VoiceSection` in `SettingsPreferences.tsx`.
+//! Voice input settings section.
 
 use crate::ui::shapes::{Smooth, group_corners};
 use crate::theme::ThemeTokens;

@@ -1,4 +1,4 @@
-//! Pages, dock and bottom sheets for phones and upright tablets, after `MobileShell.tsx`. The panels a
+//! Pages, dock and bottom sheets for phones and upright tablets. The panels a
 //! desktop puts beside the conversation become pages that slide in or sheets that come up.
 
 mod home;

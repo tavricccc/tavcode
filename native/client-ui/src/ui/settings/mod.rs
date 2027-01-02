@@ -753,7 +753,7 @@ pub fn schedule_tool_poll(app: &mut TavcodeApp, env_id: String) {
 }
 
 // ============================================================================
-// Shared Color Helpers & MD3 Expressive Primitives (exact parity with dialogs.css)
+// Shared Color Helpers & MD3 Expressive Primitives
 // ============================================================================
 
 pub fn mix_color(a: Rgba, b: Rgba, a_weight: f32) -> Rgba {
@@ -890,7 +890,7 @@ pub enum SelectLook {
     Row,
 }
 
-/// Interactive dropdown matching `.md-select` and `.md-select-field` in `workspace.css`.
+/// Interactive dropdown.
 pub fn render_md_select(
     app: &TavcodeApp,
     select_id: &'static str,

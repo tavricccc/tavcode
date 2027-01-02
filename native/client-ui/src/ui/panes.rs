@@ -1,5 +1,4 @@
 //! Side-by-side conversations: which chats are open, their widths and the drag targets.
-//! The layout rules mirror `archived/apps/web/src/lib/chatLayout.ts`.
 
 use crate::theme::ThemeTokens;
 use crate::ui::parts::{CARD_GAP, alpha, icon};

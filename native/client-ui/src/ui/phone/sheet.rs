@@ -1,4 +1,4 @@
-//! Panel that comes up from the bottom of the screen (`BottomSheet.tsx`). A tap beside it, the back
+//! Panel that comes up from the bottom of the screen. A tap beside it, the back
 //! gesture or a pull down closes it, and it slides away before its content goes.
 
 use crate::ui::shapes::Smooth;

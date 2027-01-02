@@ -1,5 +1,4 @@
-//! Settings Modal and Usage Modal — aligned 1:1 with `archived/apps/web/src/components/SettingsModal.tsx`,
-//! `UsageModal.tsx`, and `archived/apps/web/src/dialogs.css`.
+//! The dialog that holds the settings, usage and quick setup.
 
 #[path = "settings/mod.rs"]
 pub(crate) mod settings;

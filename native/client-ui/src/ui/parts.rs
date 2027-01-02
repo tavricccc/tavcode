@@ -298,7 +298,7 @@ fn caption_bar() -> Div {
     div().absolute().top_0().right_0().h(px(BAR_HEIGHT)).flex()
 }
 
-/// Minimise, maximise/restore and close, drawn over the top-right corner like Electron's overlay.
+/// Minimise, maximise/restore and close, drawn over the top-right corner.
 pub fn caption_buttons(window: &Window, t: &ThemeTokens) -> impl IntoElement {
     let max = if window.is_maximized() { "window-restore" } else { "window-maximize" };
     caption_bar()

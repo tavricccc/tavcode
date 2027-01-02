@@ -1,5 +1,4 @@
-//! Usage dialog — aligned with `archived/apps/web/src/components/UsageModal.tsx`,
-//! `archived/apps/web/src/lib/usage.ts`, and `archived/apps/web/src/dialogs.css`.
+//! Usage dialog.
 
 use crate::ui::shapes::Smooth;
 use crate::format::remaining_percent;
@@ -487,7 +486,7 @@ fn format_compact_duration(ms: i64) -> String {
     }
 }
 
-/// Port of `windowLabel` in `archived/apps/web/src/lib/usage.ts` (avoiding duplicate "5 小時 5 小時" for "5h session").
+/// The name of a quota window (avoiding a duplicate "5 小時 5 小時" for "5h session").
 pub fn window_label(raw: &str) -> String {
     let mut s = raw.to_string();
     for (pat, rep) in [

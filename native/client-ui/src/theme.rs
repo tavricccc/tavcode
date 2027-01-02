@@ -1,5 +1,4 @@
-//! Material Design 3 Expressive theme engine matching `archived/apps/web/src/lib/builtinThemes.ts`
-//! and `archived/apps/web/src/lib/color.ts`, with T3 Theme JSON v1 compatibility.
+//! Material Design 3 Expressive theme engine with T3 Theme JSON v1 compatibility.
 
 use crate::protocol::ThemeJsonV1;
 use gpui::{BoxShadow, Font, FontFallbacks, Hsla, Pixels, Rgba, point, px, rgb, rgba};

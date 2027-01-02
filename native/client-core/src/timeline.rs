@@ -1,5 +1,4 @@
-//! Faithfully mirrors `archived/apps/web/src/lib/mergeEvent.ts`, `timelineBlocks.ts`,
-//! `editPaths.ts`, `backgroundTasks.ts`, and `conversationFiles.ts` in native Rust.
+//! What a conversation shows: merged events, groups of work, edited files, images and background tasks.
 
 use crate::file_ref::{RefKind, find_bare_paths, parse_codespan_file_ref, parse_file_ref};
 use crate::markdown::{Block, Span, SpanKind, parse_markdown, parse_user_text};
@@ -124,7 +123,7 @@ pub fn format_clock_time(iso: &str) -> String {
     format!("{period}{hour12:02}:{:02}", local.minute())
 }
 
-/// Format relative time compactly, matching `archived/apps/web/src/lib/format.ts` (`剛剛`, `8m`, `2h`, `3d`, `2mo`).
+/// Format relative time compactly (`剛剛`, `8m`, `2h`, `3d`, `2mo`).
 pub fn format_relative_time_compact(iso: &str) -> String {
     let Ok(dt) = DateTime::parse_from_rfc3339(iso) else {
         return String::new();
@@ -152,7 +151,6 @@ pub fn format_relative_time_compact(iso: &str) -> String {
 }
 
 /// Format duration in ms compactly, matching `formatElapsed` / `formatDurationCompact` (`<1s`, `42s`, `1m 23s`, `2m`).
-/// Port of `formatDuration` in `archived/apps/web/src/lib/format.ts`.
 pub fn format_duration(ms: u64) -> String {
     let seconds = ms / 1000;
     let (h, m, s) = (seconds / 3600, seconds % 3600 / 60, seconds % 60);
@@ -276,7 +274,6 @@ fn is_command_menu(event: &ThreadEvent) -> bool {
 const WAITED: &str = "_waited";
 
 /// Merge an incoming streaming or persisted `ThreadEvent` into an existing event list.
-/// Faithfully mirrors `archived/apps/web/src/lib/mergeEvent.ts`.
 pub fn merge_thread_event(events: &mut Vec<ThreadEvent>, incoming: ThreadEvent) {
     // HTTP history and WS catch-up can overlap. Only a newer chunk or the
     // authoritative snapshot may update an existing native stream.
@@ -998,7 +995,7 @@ pub fn turn_cause_label(payload: &HashMap<String, Value>) -> String {
     }
 }
 
-/// Port of `archived/apps/web/src/lib/editPaths.ts`.
+/// The files a tool call edits.
 pub fn edit_paths(payload: &HashMap<String, Value>) -> Vec<String> {
     fn add_str(paths: &mut Vec<String>, seen: &mut HashSet<String>, raw: &str) {
         let s = raw.trim();
@@ -1209,7 +1206,7 @@ fn format_tool_call_content(content: &[Value]) -> String {
     parts.join("\n").trim().to_string()
 }
 
-/// Port of `extractToolMeta` in `archived/apps/web/src/components/TimelineView.tsx`.
+/// The name, target and details of a tool call as the work log shows them.
 pub fn extract_tool_meta(payload: &HashMap<String, Value>, details: bool) -> ToolMeta {
     let raw_name = payload
         .get("title")
@@ -1369,7 +1366,7 @@ pub fn extract_tool_meta(payload: &HashMap<String, Value>, details: bool) -> Too
     }
 }
 
-/// Port of `summarizeWorkGroup` in `archived/apps/web/src/components/TimelineView.tsx`.
+/// One line on what a group of tool calls did.
 pub fn summarize_work_group(events: &[ThreadEvent]) -> String {
     let mut edited_files = HashSet::new();
     let mut command_count = 0usize;
@@ -1521,7 +1518,7 @@ fn reported_tasks<'a>(
     (tasks, calls)
 }
 
-/// Port of `archived/apps/web/src/lib/backgroundTasks.ts`, with the tasks that agents report themselves.
+/// Background commands found in the events, and the tasks that agents report themselves.
 pub fn background_tasks(events: &[ThreadEvent], live: &[ThreadBackgroundTask]) -> Vec<BackgroundTask> {
     let (mut tasks, reported_calls) = reported_tasks(events, live);
     // AGY can resume speaking before its command returns. Only infer live
@@ -1634,7 +1631,7 @@ fn collect_block_image_refs(blocks: &[Block], out: &mut Vec<String>) {
 /// Merged tool payload key: image path to the id of the event that named it.
 const IMAGE_EVENTS: &str = "_imageEvents";
 
-/// Images a tool call names. Port of `toolImagePaths` in `archived/packages/shared/src/messageFiles.ts`.
+/// Images a tool call names.
 fn tool_image_paths(payload: &HashMap<String, Value>) -> Vec<String> {
     fn inspect(key: &str, value: &Value, depth: usize, out: &mut Vec<String>) {
         match value {
@@ -1731,7 +1728,7 @@ fn image_name_of(path: &str) -> String {
         .to_string()
 }
 
-/// Extract per-turn image galleries matching `archived/apps/web/src/lib/conversationFiles.ts` (`turnImages`).
+/// Extract per-turn image galleries.
 /// Key is the next user message's `event.id` (or `""` for the final turn).
 pub fn turn_images(events: &[ThreadEvent]) -> HashMap<String, Vec<TurnImage>> {
     let mut groups: HashMap<String, Vec<TurnImage>> = HashMap::new();

@@ -1,4 +1,4 @@
-//! Asks before settings that were typed but not saved are lost (`useSettingsNavigation.ts`).
+//! Asks before settings that were typed but not saved are lost.
 
 use super::{ConfirmActionKind, PendingConfirm, ProviderDetail, local_env_id, on_open_settings_section};
 use crate::protocol::AppSettings;

@@ -33,7 +33,7 @@ pub struct PaneInfo {
 }
 
 impl PaneInfo {
-    /// Mirrors `ChatPane.tsx`: panes >= 1030px show the docked ContextCard by default.
+    /// Panes >= 1030px show the docked ContextCard by default.
     pub fn has_room(&self) -> bool {
         self.width >= 1030.0
     }

@@ -1,4 +1,4 @@
-//! Left sidebar: search, filters, conversation list and app-level buttons (`Sidebar.tsx`, `ThreadRows.tsx`).
+//! Left sidebar: search, filters, conversation list and app-level buttons.
 
 use crate::ui::parts::{Tactile, rounded_icon_button};
 use crate::platform::{Haptic, feel};

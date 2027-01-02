@@ -1,5 +1,4 @@
 //! Right Surface Drawer (`Files` | `Diff` | `Tasks` | `Subagents` | `Subagent Live` | `Quick Look Preview`).
-//! Faithfully mirrors `archived/apps/web/src/components/SurfaceDrawer.tsx` and `lib/threadSurface.ts`:
 //! - Per-main-thread surface state: switching main threads saves & restores that thread's own drawer, tabs, and subagent.
 //! - Multi-tab 40px header bar with `+` launcher, expand/collapse (`65%` wide), and close button.
 //! - Nested expandable file tree, inline collapsible unified diff viewer, background tasks, subagents list,
@@ -241,8 +240,7 @@ impl DrawerState {
 // ---------------------------------------------------------------------------
 
 impl TavcodeApp {
-    /// Effective drawer width matching `workspace.css` `.drawer` and `.drawer.wide`,
-    /// clamped to the active responsive viewport on mobile/compact screens.
+    /// Effective drawer width, clamped to the active responsive viewport on mobile/compact screens.
     pub(crate) fn drawer_width_in(&self, window: &Window) -> f32 {
         let spec = self.responsive_spec(window);
         let vp_w = super::parts::usable_width(window);
@@ -697,7 +695,7 @@ pub fn render_surface_drawer(
                         cx.notify();
                     }),
                 ))
-                // Close drawer button (aria-pressed="true" -> accent_surface pill matching Electron)
+                // Close drawer button (aria-pressed="true" -> accent_surface pill)
                 .child(icon_button(
                     "drawer-close",
                     "panel-right",
@@ -904,7 +902,7 @@ fn render_launcher(t: &ThemeTokens, cx: &mut Context<TavcodeApp>) -> AnyElement 
 }
 
 // ---------------------------------------------------------------------------
-// Files Surface (nested expandable tree matching SurfaceDrawer.tsx)
+// Files Surface (nested expandable tree)
 // ---------------------------------------------------------------------------
 
 fn render_files_surface(
@@ -1040,7 +1038,7 @@ fn collect_file_tree_rows(
 }
 
 // ---------------------------------------------------------------------------
-// Diff Surface (collapsible file rows + inline unified diff matching SurfaceDrawer.tsx)
+// Diff Surface (collapsible file rows + inline unified diff)
 // ---------------------------------------------------------------------------
 
 fn render_diff_surface(
@@ -1350,7 +1348,7 @@ fn render_diff_surface(
 }
 
 // ---------------------------------------------------------------------------
-// Tasks Surface (背景作業 matching SurfaceDrawer.tsx + our web bug fix!)
+// Tasks Surface (背景作業)
 // ---------------------------------------------------------------------------
 
 fn render_tasks_surface(
@@ -1506,7 +1504,7 @@ fn render_tasks_surface(
 }
 
 // ---------------------------------------------------------------------------
-// Subagents List + Live View (matching SurfaceDrawer.tsx Subagents & Live)
+// Subagents List + Live View
 // ---------------------------------------------------------------------------
 
 fn subagent_snippet(

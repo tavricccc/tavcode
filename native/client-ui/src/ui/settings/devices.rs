@@ -1,4 +1,4 @@
-//! Devices & Connections settings section — exact parity with `EnvironmentsSection` in `SettingsEnvironments.tsx`.
+//! Devices & Connections settings section.
 
 use crate::ui::shapes::{Smooth, group_corners};
 use crate::ui::parts::Tactile;

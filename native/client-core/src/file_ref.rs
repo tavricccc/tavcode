@@ -134,7 +134,6 @@ impl ClickAction {
 }
 
 /// Programs, archives and other binary formats no preview can show.
-/// Keep in step with `UNPREVIEWABLE` in `archived/apps/web/src/lib/previewPolicy.ts`.
 const UNPREVIEWABLE_EXTS: &[&str] = &[
     "exe", "msi", "msix", "appx", "com", "scr", "dll", "sys", "lnk", "app", "pkg", "dmg", "deb", "rpm",
     "appimage", "apk", "ipa", "so", "dylib", "lib", "a", "o", "obj", "pdb", "class", "jar", "wasm", "pyc",
@@ -255,8 +254,7 @@ fn has_scheme(value: &str) -> bool {
 }
 
 /// Parse a path, folder, file, image, or `file://` URI into a `ParsedFileRef`.
-/// Port of `parseFileRef` in `archived/packages/shared/src/fileRef.ts`: web URLs, UNC paths,
-/// other URI schemes, control characters and plain words give `None`.
+/// Web URLs, UNC paths, other URI schemes, control characters and plain words give `None`.
 pub fn parse_file_ref(raw: &str, label: &str) -> Option<ParsedFileRef> {
     let mut value = raw.trim().replace('\\', "/");
     if value.get(..7).is_some_and(|s| s.eq_ignore_ascii_case("file://")) {

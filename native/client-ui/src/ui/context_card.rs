@@ -1,5 +1,4 @@
-//! Floating top-right Context Card (`274px`, radius `27px`, bg `var(--muted)`)
-//! aligned with `archived/apps/web/src/components/ContextCard.tsx` and `workspace.css`.
+//! The card at the top right of a conversation: its place, changes and background tasks.
 
 use crate::ui::parts::Tactile;
 use crate::format::{
@@ -288,7 +287,7 @@ pub fn render_context_card(
         );
     }
 
-    // Section 3: Background tasks (per-thread background tasks, matching ContextCard.tsx)
+    // Section 3: Background tasks
     let bg_tasks = parent_events
         .filter(|_| show_work)
         .map(|evs| background_tasks(evs, &thread.background_tasks))

@@ -1,7 +1,5 @@
-//! Providers settings section — exact parity with `SettingsProviders.tsx`,
-//! plus Issues #1 (Node.js one-click install + auto-continue ACP install),
-//! #2 (Windows PowerShell 7 status & one-click install in shared environment check UI),
-//! and #3 (daemon-computed actual storage locations per instance).
+//! Providers settings section: accounts, their runtimes, the tools agents need and where accounts
+//! keep their files.
 
 use crate::ui::shapes::Smooth;
 use crate::ui::parts::Tactile;
@@ -1650,7 +1648,7 @@ fn render_storage_locations_block(
         })
 }
 
-/// Runtime detail view — aligned with `SettingsProviders.tsx` + Issue #1 Node.js one-click install!
+/// Runtime detail view, with the one-click install of Node.js.
 fn render_runtime_detail(
     app: &TavcodeApp,
     device_id: &str,

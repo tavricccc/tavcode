@@ -1,4 +1,4 @@
-//! General settings section — exact parity with `GeneralSection` in `SettingsPreferences.tsx`.
+//! General settings section.
 
 use crate::platform::{Feature, platform, supports};
 use crate::theme::ThemeTokens;

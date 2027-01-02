@@ -1,5 +1,4 @@
-//! The body of something that opens and closes. It grows and shrinks in height, as in
-//! `Disclosure.tsx`, and stays on screen until it has closed.
+//! The body of something that opens and closes. It grows and shrinks in height, and stays on screen until it has closed.
 
 use super::TavcodeApp;
 use super::slide::Slide;

@@ -1,4 +1,4 @@
-//! Resilient WebSocket client matching `archived/apps/web/src/lib/daemonSocket.ts`.
+//! Resilient WebSocket client.
 //! Connects to `WS /ws?subscriptions=explicit`, awaits `hello`, tracks per-thread
 //! `afterSeq` cursors, handles `thread_resync`, and reconnects with exponential backoff.
 

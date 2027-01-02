@@ -1,4 +1,4 @@
-//! Processes settings section — exact parity with `ProcessesSection` in `SettingsProcesses.tsx`.
+//! Processes settings section.
 
 use crate::ui::shapes::Smooth;
 use crate::ui::parts::Tactile;

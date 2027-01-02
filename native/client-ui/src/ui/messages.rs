@@ -5408,7 +5408,7 @@ fn render_turn_alert(
 }
 
 // ---------------------------------------------------------------------------
-// BackgroundTaskStrip (matching ChatPane.tsx BackgroundTaskStrip)
+// BackgroundTaskStrip
 // ---------------------------------------------------------------------------
 
 fn strip_button(
